@@ -1,12 +1,13 @@
-use crate::format::{print_analysis_report, print_clean_report};
+use crate::format::{
+    print_analysis_report, print_app_inspect_report, print_apps_report, print_clean_report,
+};
 use mintdisk_analyzer::{AnalyzeOptions, analyze_directory};
 use mintdisk_cleaner::{
     CleanScanReport, InstallerOptions, PurgeOptions, scan_caches, scan_installers, scan_purge,
 };
-use mintdisk_core::{
-    AppConfig, AppPaths, OperationAuditLog, build_diagnostic_report,
-};
+use mintdisk_core::{AppConfig, AppPaths, OperationAuditLog, build_diagnostic_report};
 use mintdisk_safety::{GuardContext, PathGuard};
+use mintdisk_uninstaller::{inspect_app_residuals, list_installed_apps};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -27,6 +28,7 @@ pub fn run_cli(args: Vec<String>, paths: &AppPaths, config: &AppConfig) -> ExitC
         Some("analyze") => run_analyze(iter.collect()),
         Some("purge") => run_purge(iter.collect(), paths, config),
         Some("clean") => run_clean(iter.collect(), paths, config),
+        Some("uninstall") => run_uninstall(iter.collect(), paths, config),
         Some("diagnostics") => {
             let report = build_diagnostic_report(paths, config, APP_VERSION, 100);
             println!("{report}");
@@ -293,6 +295,89 @@ fn run_clean(args: Vec<String>, paths: &AppPaths, config: &AppConfig) -> ExitCod
     ExitCode::SUCCESS
 }
 
+fn run_uninstall(args: Vec<String>, paths: &AppPaths, config: &AppConfig) -> ExitCode {
+    let mut query: Option<String> = None;
+    let mut as_json = false;
+    let mut limit = 30usize;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--dry-run" => {}
+            "--json" => as_json = true,
+            "--limit" => {
+                i += 1;
+                let Some(val) = args.get(i).and_then(|s| s.parse::<usize>().ok()) else {
+                    eprintln!("参数错误: --limit 需要非负整数");
+                    return ExitCode::FAILURE;
+                };
+                limit = val;
+            }
+            flag if flag.starts_with('-') => {
+                eprintln!("未知选项: {flag}");
+                return ExitCode::FAILURE;
+            }
+            raw => {
+                if query.is_none() {
+                    query = Some(raw.to_string());
+                }
+            }
+        }
+        i += 1;
+    }
+
+    let list_report = list_installed_apps(None);
+    let Some(app_query) = query else {
+        if as_json {
+            match serde_json::to_string_pretty(&list_report) {
+                Ok(json) => println!("{json}"),
+                Err(err) => {
+                    eprintln!("序列化 JSON 失败: {err}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        } else {
+            print_apps_report(&list_report, limit);
+        }
+        return ExitCode::SUCCESS;
+    };
+
+    let q_low = app_query.to_ascii_lowercase();
+    let matched = list_report
+        .apps
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(&app_query))
+        .or_else(|| {
+            list_report
+                .apps
+                .iter()
+                .find(|a| a.name.to_ascii_lowercase().contains(&q_low))
+        });
+
+    let Some(app) = matched else {
+        eprintln!("未找到名称匹配「{app_query}」的已安装应用");
+        return ExitCode::FAILURE;
+    };
+
+    let guard = PathGuard::new(GuardContext::from_system(
+        Some(paths),
+        config.whitelist.clone(),
+    ));
+    let inspect = inspect_app_residuals(app, &guard, None);
+    if as_json {
+        match serde_json::to_string_pretty(&inspect) {
+            Ok(json) => println!("{json}"),
+            Err(err) => {
+                eprintln!("序列化 JSON 失败: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        print_app_inspect_report(&inspect);
+    }
+    ExitCode::SUCCESS
+}
+
 pub fn resolve_input_dir(input: Option<PathBuf>) -> Result<PathBuf, String> {
     let raw = match input {
         Some(p) => p,
@@ -324,6 +409,8 @@ fn print_help() {
     println!("      只读扫描 Rust/Node/Java/Python/.NET/Xcode 等项目构建产物");
     println!("  mintdisk clean [--installers] [--caches] [--installer-days N] [--dry-run] [--json]");
     println!("      只读扫描下载/桌面旧安装包与明确安全的用户级应用缓存");
+    println!("  mintdisk uninstall [APP_NAME] [--limit N] [--dry-run] [--json]");
+    println!("      只读列出已安装应用或预览指定应用的关联残留项");
     println!("  mintdisk guard-check <PATH>   检验路径是否会被 PathGuard 防误删闸门拦截");
     println!("  mintdisk history [N]          查看最近 N 条操作审计日志（默认 50 条）");
     println!("  mintdisk diagnostics          输出脱敏诊断排障报告");

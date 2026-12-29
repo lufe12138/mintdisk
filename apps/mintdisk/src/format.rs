@@ -1,6 +1,7 @@
 use mintdisk_analyzer::AnalysisReport;
 use mintdisk_cleaner::CleanScanReport;
 use mintdisk_core::RiskLevel;
+use mintdisk_uninstaller::{AppInspectReport, AppListReport, MatchConfidence};
 
 /// 将字节数格式化为易读单位（B / KiB / MiB / GiB / TiB）。
 pub fn format_bytes(bytes: u64) -> String {
@@ -129,6 +130,73 @@ pub fn print_clean_report(title: &str, report: &CleanScanReport) {
             item.path.display()
         );
         println!("     原因: {}", item.reason);
+    }
+}
+
+pub fn print_apps_report(report: &AppListReport, limit: usize) {
+    println!("=== MintDisk 已安装应用清单（只读）===");
+    println!(
+        "共发现 {} 个应用 | 合计主程序体积: {} | 耗时: {} ms",
+        report.apps.len(),
+        format_bytes(report.total_size_bytes),
+        report.duration_ms
+    );
+    if report.apps.is_empty() {
+        println!("\n未检测到可管理的第三方应用。");
+        return;
+    }
+    println!();
+    for (idx, app) in report.apps.iter().take(limit).enumerate() {
+        let ver = app.version.as_deref().unwrap_or("-");
+        println!(
+            "{:>3}. {:>10}  {} (v{})",
+            idx + 1,
+            format_bytes(app.size_bytes),
+            app.name,
+            ver
+        );
+    }
+    if report.apps.len() > limit {
+        println!("... 其余 {} 个应用可用 --limit 或 --json 查看", report.apps.len() - limit);
+    }
+}
+
+pub fn print_app_inspect_report(report: &AppInspectReport) {
+    println!(
+        "=== MintDisk 应用残留预览：{}（只读：未删除任何文件）===",
+        report.app.name
+    );
+    println!(
+        "条目总数: {} | 合计体积: {}（其中关联残留: {}）| 耗时: {} ms",
+        report.items.len(),
+        format_bytes(report.total_bytes),
+        format_bytes(report.residual_bytes),
+        report.duration_ms
+    );
+    if !report.protected_skipped.is_empty() {
+        println!(
+            "安全拦截跳过: {} 项命中受保护规则或白名单",
+            report.protected_skipped.len()
+        );
+    }
+    println!();
+    for (idx, item) in report.items.iter().enumerate() {
+        let conf = match item.confidence {
+            MatchConfidence::Exact => "精确",
+            MatchConfidence::High => "高置信",
+            MatchConfidence::Medium => "中置信",
+        };
+        let sel = if item.default_selected { "默认勾" } else { "不勾选" };
+        println!(
+            "{:>3}. [{} · {} · {}] {:>10}  {}",
+            idx + 1,
+            item.kind_label,
+            conf,
+            sel,
+            format_bytes(item.size_bytes),
+            item.path.display()
+        );
+        println!("     依据: {}", item.reason);
     }
 }
 

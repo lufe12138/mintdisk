@@ -5,6 +5,7 @@ members = [
     "crates/mintdisk-safety",
     "crates/mintdisk-analyzer",
     "crates/mintdisk-cleaner",
+    "crates/mintdisk-uninstaller",
     "crates/mintdisk-platform-mac",
     "crates/mintdisk-platform-win",
     "apps/mintdisk",
@@ -24,8 +25,11 @@ libc = "0.2"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
+    "NSData",
+    "NSDictionary",
     "NSError",
     "NSFileManager",
+    "NSPropertyList",
     "NSString",
     "NSURL",
 ] }
@@ -41,7 +45,9 @@ windows = { version = "0.62", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Console",
+    "Win32_System_Registry",
     "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core = "0.62"
 winresource = "0.1"

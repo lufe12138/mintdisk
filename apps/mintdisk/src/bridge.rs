@@ -10,6 +10,10 @@ use mintdisk_core::{
 use mintdisk_safety::{
     DeleteBatchReport, DeleteRequest, DeleteStatus, GuardContext, PathGuard, SafeDeleter,
 };
+use mintdisk_uninstaller::{
+    AppEntry, AppInspectReport, AppListReport, inspect_app_residuals, launch_native_uninstaller,
+    list_installed_apps,
+};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -42,6 +46,13 @@ pub enum FrontendCommand {
         include_installers: bool,
         include_caches: bool,
         installer_days: u32,
+    },
+    ListApps,
+    InspectApp {
+        app_id: String,
+    },
+    LaunchNativeUninstaller {
+        app_id: String,
     },
     CancelScan,
     ExecuteDelete {
@@ -122,6 +133,12 @@ pub enum BackendEvent {
     },
     CleanComplete {
         report: CleanScanReport,
+    },
+    AppsList {
+        report: AppListReport,
+    },
+    AppInspect {
+        report: AppInspectReport,
     },
     ScanCancelled,
     DeleteComplete {
@@ -251,6 +268,7 @@ pub struct BridgeState {
     pub config: Arc<Mutex<AppConfig>>,
     pub active_cancel: Arc<Mutex<Option<ScanCancelToken>>>,
     pub last_analysis: Arc<Mutex<Option<AnalysisReport>>>,
+    pub last_apps: Arc<Mutex<Vec<AppEntry>>>,
 }
 
 impl BridgeState {
@@ -263,6 +281,7 @@ impl BridgeState {
             config: Arc::new(Mutex::new(config)),
             active_cancel: Arc::new(Mutex::new(None)),
             last_analysis: Arc::new(Mutex::new(None)),
+            last_apps: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -460,6 +479,78 @@ impl BridgeState {
                     merged.finalize(started);
                     emit(BackendEvent::CleanComplete { report: merged });
                 });
+            }
+            FrontendCommand::ListApps => {
+                let token = self.begin_cancellable_task();
+                let state = self.clone();
+                std::thread::spawn(move || {
+                    let report = list_installed_apps(Some(&token));
+                    *state.last_apps.lock().unwrap() = report.apps.clone();
+                    emit(BackendEvent::AppsList { report });
+                });
+            }
+            FrontendCommand::InspectApp { app_id } => {
+                let found = self
+                    .last_apps
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|a| a.id == app_id)
+                    .cloned();
+                let Some(app) = found else {
+                    emit(BackendEvent::ActionError {
+                        scope: "uninstall".to_string(),
+                        message: "未找到该应用记录，请先刷新已安装应用列表".to_string(),
+                    });
+                    return;
+                };
+                let state = self.clone();
+                std::thread::spawn(move || {
+                    let whitelist = state.config.lock().unwrap().whitelist.clone();
+                    let guard =
+                        PathGuard::new(GuardContext::from_system(Some(&state.paths), whitelist));
+                    let report = inspect_app_residuals(&app, &guard, None);
+                    emit(BackendEvent::AppInspect { report });
+                });
+            }
+            FrontendCommand::LaunchNativeUninstaller { app_id } => {
+                let found = self
+                    .last_apps
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|a| a.id == app_id)
+                    .cloned();
+                let Some(app) = found else {
+                    emit(BackendEvent::ActionError {
+                        scope: "uninstall".to_string(),
+                        message: "未找到该应用的官方卸载记录，请先刷新应用列表".to_string(),
+                    });
+                    return;
+                };
+                match launch_native_uninstaller(&app) {
+                    Ok(()) => {
+                        self.logger.info(
+                            "uninstaller",
+                            &format!("已拉起官方卸载程序: {}", app.name),
+                        );
+                        emit(BackendEvent::ActionNotice {
+                            scope: "uninstall".to_string(),
+                            message: format!(
+                                "已启动「{}」官方卸载程序；卸载完成后可刷新列表，再勾选下方关联残留移入回收站。",
+                                app.name
+                            ),
+                        });
+                    }
+                    Err(err) => {
+                        self.logger
+                            .error("uninstaller", &format!("启动官方卸载程序失败: {err}"));
+                        emit(BackendEvent::ActionError {
+                            scope: "uninstall".to_string(),
+                            message: err,
+                        });
+                    }
+                }
             }
             FrontendCommand::CancelScan => {
                 self.cancel_active();

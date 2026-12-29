@@ -93,6 +93,28 @@ pub struct DiskVolumeInfo {
     pub is_system: bool,
 }
 
+/// 跨平台只读枚举出的已安装应用基础记录（由各平台适配 crate 产出，供 `mintdisk-uninstaller` 组装）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PlatformAppRecord {
+    /// 稳定唯一标识（macOS 为 `bundle_id` 或规范路径，Windows 为注册表视图+键名）。
+    pub id: String,
+    pub name: String,
+    pub version: Option<String>,
+    pub publisher: Option<String>,
+    /// macOS `CFBundleIdentifier`（Windows 上通常为 `None`）。
+    pub bundle_id: Option<String>,
+    /// 主程序包（macOS `.app`）或安装目录（Windows `InstallLocation`）。
+    pub install_path: Option<PathBuf>,
+    /// Windows 官方卸载命令行（macOS 上为 `None`）。
+    pub uninstall_command: Option<String>,
+    /// 平台报告的估算大小（Windows 注册表 `EstimatedSize`；macOS 由卸载引擎并发实测）。
+    pub estimated_bytes: u64,
+    /// 最近修改/安装时间（Unix 秒时间戳，可选）。
+    pub modified_epoch_secs: Option<i64>,
+    /// 是否属于当前用户目录安装（macOS `~/Applications` 或 Windows `HKCU`）。
+    pub is_user_scope: bool,
+}
+
 /// 移入系统废纸篓 / 回收站失败的明确错误分类。
 /// 严禁任何实现在回收站不可用时静默降级为永久删除。
 #[derive(Debug, Error)]

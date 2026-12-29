@@ -20,6 +20,7 @@
         <button class="pill-tab active" type="button" data-tab="analyze">磁盘分析</button>
         <button class="pill-tab" type="button" data-tab="clean">智能清理</button>
         <button class="pill-tab" type="button" data-tab="purge">项目清理</button>
+        <button class="pill-tab" type="button" data-tab="uninstall">软件卸载</button>
         <button class="pill-tab" type="button" data-tab="whitelist">
           <span>白名单</span>
           <span class="pill-tab-count hidden" id="nav-whitelist-count">0</span>
@@ -77,7 +78,42 @@
         <div class="panel-stage" id="purge-content"></div>
       </section>
 
-      <!-- 4. 保护白名单 -->
+      <!-- 4. 软件卸载（已安装应用清单 + 展开核对关联残留） -->
+      <section class="panel" id="panel-uninstall" data-panel="uninstall">
+        <div class="subview-header">
+          <div class="subview-title-wrap">
+            <h1 class="subview-title">软件卸载</h1>
+            <p class="subview-sub num" id="uninstall-meta-sub">展开任意应用核对主程序与关联残留，未勾选残留绝不删除。</p>
+          </div>
+          <div class="subview-actions">
+            <div class="search-wrap">
+              <svg class="search-icon" viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <circle cx="8" cy="8" r="5" />
+                <path d="M12 12l3.4 3.4" stroke-linecap="round" />
+              </svg>
+              <input id="uninstall-search-input" class="glass-input search-input" type="search" placeholder="搜索应用名、开发者…" autocomplete="off" />
+            </div>
+            <div class="seg-switch" role="tablist" aria-label="排序方式">
+              <button class="seg-switch-btn active" type="button" data-uninstall-sort="size">按体积</button>
+              <button class="seg-switch-btn" type="button" data-uninstall-sort="name">按名称</button>
+            </div>
+            <button class="icon-circle-btn" id="btn-uninstall-refresh" type="button" title="重新扫描已安装应用" aria-label="刷新应用列表">
+              <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <path d="M14.5 9a5.5 5.5 0 1 1-1.4-3.7" stroke-linecap="round" />
+                <path d="M14.5 3.5v2.7h-2.7" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="uninstall-error-slot"></div>
+        <div id="uninstall-notice-slot"></div>
+        <div id="uninstall-progress-slot" class="hidden"></div>
+
+        <div class="panel-scroll" id="uninstall-content"></div>
+      </section>
+
+      <!-- 5. 保护白名单 -->
       <section class="panel" id="panel-whitelist" data-panel="whitelist">
         <div class="subview-header">
           <div class="subview-title-wrap">

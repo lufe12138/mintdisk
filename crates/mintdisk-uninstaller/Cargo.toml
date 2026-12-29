@@ -1,0 +1,22 @@
+[package]
+name = "mintdisk-uninstaller"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+dirs.workspace = true
+mintdisk-core = { path = "../mintdisk-core" }
+mintdisk-safety = { path = "../mintdisk-safety" }
+serde.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mintdisk-platform-mac = { path = "../mintdisk-platform-mac" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+mintdisk-platform-win = { path = "../mintdisk-platform-win" }
+
+[dev-dependencies]
+tempfile.workspace = true

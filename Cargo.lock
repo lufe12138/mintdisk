@@ -1319,6 +1319,7 @@ dependencies = [
  "mintdisk-platform-mac",
  "mintdisk-platform-win",
  "mintdisk-safety",
+ "mintdisk-uninstaller",
  "png",
  "rfd",
  "serde",
@@ -1371,6 +1372,7 @@ dependencies = [
 name = "mintdisk-platform-mac"
 version = "0.1.0"
 dependencies = [
+ "dirs 6.0.0",
  "libc",
  "mintdisk-core",
  "objc2",
@@ -1395,6 +1397,19 @@ dependencies = [
  "mintdisk-core",
  "tempfile",
  "thiserror 2.0.27",
+]
+
+[[package]]
+name = "mintdisk-uninstaller"
+version = "0.1.0"
+dependencies = [
+ "dirs 6.0.0",
+ "mintdisk-core",
+ "mintdisk-platform-mac",
+ "mintdisk-platform-win",
+ "mintdisk-safety",
+ "serde",
+ "tempfile",
 ]
 
 [[package]]

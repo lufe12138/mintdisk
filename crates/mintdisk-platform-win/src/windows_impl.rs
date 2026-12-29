@@ -1,4 +1,7 @@
-use mintdisk_core::{DiskVolumeInfo, PhysicalSizeInfo, PlatformTrash, TrashError};
+use mintdisk_core::{
+    DiskVolumeInfo, PhysicalSizeInfo, PlatformAppRecord, PlatformTrash, TrashError,
+};
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
@@ -7,7 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{
-    E_ABORT, E_ACCESSDENIED, ERROR_SHARING_VIOLATION, RPC_E_CHANGED_MODE, S_FALSE, S_OK,
+    E_ABORT, E_ACCESSDENIED, ERROR_NO_MORE_ITEMS, ERROR_SHARING_VIOLATION, ERROR_SUCCESS,
+    RPC_E_CHANGED_MODE, S_FALSE, S_OK,
 };
 use windows::Win32::Storage::FileSystem::{
     GetCompressedFileSizeW, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
@@ -18,13 +22,19 @@ use windows::Win32::System::Com::{
     CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
+    REG_DWORD, REG_EXPAND_SZ, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegEnumKeyExW,
+    RegOpenKeyExW, RegQueryValueExW,
+};
 use windows::Win32::UI::Shell::{
     FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING,
     FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FileOperation, IFileOperation,
     IFileOperationProgressSink, IFileOperationProgressSink_Impl, IShellItem,
-    SHCreateItemFromParsingName, TSF_DELETE_RECYCLE_IF_POSSIBLE,
+    SHCreateItemFromParsingName, ShellExecuteW, TSF_DELETE_RECYCLE_IF_POSSIBLE,
 };
-use windows_core::{HRESULT, PCWSTR, Ref, implement};
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows_core::{HRESULT, PCWSTR, PWSTR, Ref, implement};
 
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
@@ -486,4 +496,349 @@ fn read_windows_volume_label(wide_root: &[u16]) -> String {
         .position(|&c| c == 0)
         .unwrap_or(name_buf.len());
     String::from_utf16_lossy(&name_buf[..len]).trim().to_string()
+}
+
+struct RegKeyGuard(HKEY);
+
+impl Drop for RegKeyGuard {
+    fn drop(&mut self) {
+        // SAFETY: 仅释放本守卫通过 RegOpenKeyExW 成功打开的句柄。
+        let _ = unsafe { RegCloseKey(self.0) };
+    }
+}
+
+/// 枚举 Windows 注册表四视图（HKLM/HKCU × 64/32 位）中已安装的桌面软件（只读）。
+pub fn discover_installed_apps() -> Vec<PlatformAppRecord> {
+    const UNINSTALL_SUBKEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
+    let views: &[(HKEY, REG_SAM_FLAGS, &str, bool)] = &[
+        (HKEY_LOCAL_MACHINE, KEY_READ | KEY_WOW64_64KEY, "hklm64", false),
+        (HKEY_LOCAL_MACHINE, KEY_READ | KEY_WOW64_32KEY, "hklm32", false),
+        (HKEY_CURRENT_USER, KEY_READ | KEY_WOW64_64KEY, "hkcu64", true),
+        (HKEY_CURRENT_USER, KEY_READ | KEY_WOW64_32KEY, "hkcu32", true),
+    ];
+
+    let mut apps = Vec::new();
+    let mut seen_dedup: HashSet<String> = HashSet::new();
+
+    for &(hive, sam, tag, is_user_scope) in views {
+        enumerate_uninstall_view(hive, UNINSTALL_SUBKEY, sam, tag, is_user_scope, &mut seen_dedup, &mut apps);
+    }
+
+    apps
+}
+
+fn enumerate_uninstall_view(
+    hive: HKEY,
+    subkey: &str,
+    sam: REG_SAM_FLAGS,
+    tag: &str,
+    is_user_scope: bool,
+    seen_dedup: &mut HashSet<String>,
+    out: &mut Vec<PlatformAppRecord>,
+) {
+    let wide_sub = to_wide_nul(subkey);
+    let mut root_handle = HKEY::default();
+    // SAFETY: wide_sub 以 NUL 结尾，root_handle 为有效输出指针。
+    let open_err = unsafe {
+        RegOpenKeyExW(
+            hive,
+            PCWSTR::from_raw(wide_sub.as_ptr()),
+            None,
+            sam,
+            &mut root_handle,
+        )
+    };
+    if open_err != ERROR_SUCCESS {
+        return;
+    }
+    let _root_guard = RegKeyGuard(root_handle);
+
+    let mut index = 0u32;
+    let mut name_buf = [0u16; 260];
+    loop {
+        let mut name_len = name_buf.len() as u32;
+        // SAFETY: root_handle 为已打开注册表键，name_buf 为可写缓冲区。
+        let enum_err = unsafe {
+            RegEnumKeyExW(
+                root_handle,
+                index,
+                Some(PWSTR::from_raw(name_buf.as_mut_ptr())),
+                &mut name_len,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if enum_err == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        index += 1;
+        if enum_err != ERROR_SUCCESS || name_len == 0 {
+            continue;
+        }
+
+        let key_name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+        let wide_child = to_wide_nul(&key_name);
+        let mut child_handle = HKEY::default();
+        // SAFETY: 打开枚举出的子键读取只读属性。
+        let child_err = unsafe {
+            RegOpenKeyExW(
+                root_handle,
+                PCWSTR::from_raw(wide_child.as_ptr()),
+                None,
+                sam,
+                &mut child_handle,
+            )
+        };
+        if child_err != ERROR_SUCCESS {
+            continue;
+        }
+        let _child_guard = RegKeyGuard(child_handle);
+
+        if reg_read_dword(child_handle, "SystemComponent") == Some(1) {
+            continue;
+        }
+        if reg_read_string(child_handle, "ParentKeyName").is_some() {
+            continue;
+        }
+        if let Some(release_type) = reg_read_string(child_handle, "ReleaseType") {
+            let low = release_type.to_ascii_lowercase();
+            if low.contains("update") || low.contains("hotfix") {
+                continue;
+            }
+        }
+
+        let Some(display_name) = reg_read_string(child_handle, "DisplayName") else {
+            continue;
+        };
+        let uninstall_cmd = reg_read_string(child_handle, "UninstallString");
+        let install_loc = reg_read_string(child_handle, "InstallLocation")
+            .map(|s| s.trim_matches('"').trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        if uninstall_cmd.is_none() && install_loc.is_none() {
+            continue;
+        }
+
+        let version = reg_read_string(child_handle, "DisplayVersion");
+        let publisher = reg_read_string(child_handle, "Publisher");
+        let estimated_kb = reg_read_dword(child_handle, "EstimatedSize").unwrap_or(0);
+        let estimated_bytes = u64::from(estimated_kb).saturating_mul(1024);
+
+        // 按（小写名称 + 版本）去重，避免 64/32 视图映射出同一条软件
+        let dedup_key = format!(
+            "{}::{}",
+            display_name.to_ascii_lowercase(),
+            version.as_deref().unwrap_or("").to_ascii_lowercase()
+        );
+        if !seen_dedup.insert(dedup_key) {
+            continue;
+        }
+
+        out.push(PlatformAppRecord {
+            id: format!("{tag}:{key_name}"),
+            name: display_name,
+            version,
+            publisher,
+            bundle_id: None,
+            install_path: install_loc,
+            uninstall_command: uninstall_cmd,
+            estimated_bytes,
+            modified_epoch_secs: None,
+            is_user_scope,
+        });
+    }
+}
+
+/// 通过 Win32 `ShellExecuteW` 启动软件官方卸载程序（不经 cmd.exe 拼接，按需弹出系统原生 UAC 确认）。
+pub fn launch_uninstall_command(raw_command: &str) -> Result<(), String> {
+    let (exe, params) = split_windows_command(raw_command)
+        .ok_or_else(|| "无法解析该应用的官方卸载命令".to_string())?;
+    let exe_expanded = expand_simple_env_vars(&exe);
+    let params_normalized = normalize_msi_uninstall_params(&exe_expanded, &params);
+
+    let wide_verb = to_wide_nul("open");
+    let wide_exe = to_wide_nul(&exe_expanded);
+    let wide_params = if params_normalized.is_empty() {
+        None
+    } else {
+        Some(to_wide_nul(&params_normalized))
+    };
+
+    // SAFETY: 所有宽字符串均以 NUL 结尾，在 ShellExecuteW 返回前保持存活。
+    let hinst = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR::from_raw(wide_verb.as_ptr()),
+            PCWSTR::from_raw(wide_exe.as_ptr()),
+            wide_params
+                .as_ref()
+                .map_or(PCWSTR::null(), |v| PCWSTR::from_raw(v.as_ptr())),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (hinst.0 as isize) <= 32 {
+        return Err(format!(
+            "拉起系统官方卸载程序失败（ShellExecuteW 返回码 {}）",
+            hinst.0 as isize
+        ));
+    }
+    Ok(())
+}
+
+fn split_windows_command(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        let end_quote = rest.find('"')?;
+        let exe = rest[..end_quote].trim().to_string();
+        let params = rest[end_quote + 1..].trim().to_string();
+        return if exe.is_empty() { None } else { Some((exe, params)) };
+    }
+
+    // 处理未加引号但带空格的 `.exe` 路径（例如 `C:\Program Files\App\uninst.exe /S`）
+    let lower = trimmed.to_ascii_lowercase();
+    for ext in [".exe", ".msi", ".bat", ".cmd"] {
+        if let Some(pos) = lower.find(ext) {
+            let split_at = pos + ext.len();
+            let boundary_ok = trimmed
+                .as_bytes()
+                .get(split_at)
+                .is_none_or(|b| b.is_ascii_whitespace());
+            if boundary_ok {
+                let exe = trimmed[..split_at].trim().to_string();
+                let params = trimmed[split_at..].trim().to_string();
+                return Some((exe, params));
+            }
+        }
+    }
+
+    match trimmed.find(char::is_whitespace) {
+        Some(idx) => Some((
+            trimmed[..idx].trim().to_string(),
+            trimmed[idx..].trim().to_string(),
+        )),
+        None => Some((trimmed.to_string(), String::new())),
+    }
+}
+
+fn normalize_msi_uninstall_params(exe: &str, params: &str) -> String {
+    let lower_exe = exe.to_ascii_lowercase();
+    if !lower_exe.ends_with("msiexec.exe") && lower_exe != "msiexec" {
+        return params.to_string();
+    }
+    // 注册表里不少 MSI 软件把 UninstallString 写成 `MsiExec.exe /I{GUID}`，直接改成 `/X` 弹出卸载向导
+    if let Some(rest) = params.strip_prefix("/I").or_else(|| params.strip_prefix("/i")) {
+        format!("/X{rest}")
+    } else {
+        params.to_string()
+    }
+}
+
+fn expand_simple_env_vars(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        if let Some(end) = after.find('%') {
+            let var_name = &after[..end];
+            if !var_name.is_empty()
+                && let Ok(val) = std::env::var(var_name)
+            {
+                out.push_str(&val);
+            } else {
+                out.push('%');
+                out.push_str(var_name);
+                out.push('%');
+            }
+            rest = &after[end + 1..];
+        } else {
+            out.push('%');
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn reg_read_string(hkey: HKEY, value_name: &str) -> Option<String> {
+    let wide_name = to_wide_nul(value_name);
+    let mut reg_type = REG_VALUE_TYPE::default();
+    let mut byte_len = 0u32;
+    // SAFETY: 首次查询仅获取值类型与字节长度。
+    let err = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR::from_raw(wide_name.as_ptr()),
+            None,
+            Some(&mut reg_type),
+            None,
+            Some(&mut byte_len),
+        )
+    };
+    if err != ERROR_SUCCESS || byte_len < 2 || (reg_type != REG_SZ && reg_type != REG_EXPAND_SZ) {
+        return None;
+    }
+
+    let mut buf = vec![0u8; byte_len as usize];
+    // SAFETY: buf 长度等于上次查询返回的 byte_len。
+    let err2 = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR::from_raw(wide_name.as_ptr()),
+            None,
+            Some(&mut reg_type),
+            Some(buf.as_mut_ptr()),
+            Some(&mut byte_len),
+        )
+    };
+    if err2 != ERROR_SUCCESS {
+        return None;
+    }
+
+    let (chunks, _) = buf[..byte_len as usize].as_chunks::<2>();
+    let u16_slice: Vec<u16> = chunks
+        .iter()
+        .map(|&c| u16::from_le_bytes(c))
+        .collect();
+    let end = u16_slice
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(u16_slice.len());
+    let text = String::from_utf16_lossy(&u16_slice[..end]).trim().to_string();
+    if text.is_empty() { None } else { Some(text) }
+}
+
+fn reg_read_dword(hkey: HKEY, value_name: &str) -> Option<u32> {
+    let wide_name = to_wide_nul(value_name);
+    let mut reg_type = REG_VALUE_TYPE::default();
+    let mut val = 0u32;
+    let mut byte_len = std::mem::size_of::<u32>() as u32;
+    // SAFETY: val 为 4 字节有效可写目标。
+    let err = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR::from_raw(wide_name.as_ptr()),
+            None,
+            Some(&mut reg_type),
+            Some((&mut val as *mut u32).cast::<u8>()),
+            Some(&mut byte_len),
+        )
+    };
+    if err == ERROR_SUCCESS && reg_type == REG_DWORD {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+fn to_wide_nul(s: &str) -> Vec<u16> {
+    let mut v: Vec<u16> = s.encode_utf16().collect();
+    v.push(0);
+    v
 }

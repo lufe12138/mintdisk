@@ -37,6 +37,12 @@
     analyzeView: null,
     purgeReport: null,
     cleanReport: null,
+    appsReport: null,
+    appsLoaded: false,
+    uninstallSort: "size", // "size" | "name"
+    expandedAppIds: new Set(),
+    appInspects: new Map(), // appId -> AppInspectReport
+    loadingAppIds: new Set(),
     diagnosticsReport: "",
     appLogs: [],
     opLogs: [],
@@ -44,12 +50,14 @@
       analyze: new Map(), // path -> { path, size_bytes }
       purge: new Map(),
       clean: new Map(),
+      uninstall: new Map(),
     },
     errors: {
       global: null,
       analyze: null,
       purge: null,
       clean: null,
+      uninstall: null,
       whitelist: null,
       diagnostics: null,
     },
@@ -57,6 +65,7 @@
       analyze: null,
       purge: null,
       clean: null,
+      uninstall: null,
       whitelist: null,
       diagnostics: null,
     },
@@ -231,6 +240,8 @@
 
     if (tab === "diagnostics") {
       postCommand({ type: "load_diagnostics" });
+    } else if (tab === "uninstall" && !state.appsLoaded && !state.scanningScope) {
+      triggerListApps();
     } else if (tab === "analyze" && state.analyzeView && state.analyzeSubView === "treemap") {
       requestAnimationFrame(() => layoutTreemapInStage());
     }
@@ -280,7 +291,7 @@
     const isRunning = state.scanningScope === scope;
     const anyRunning = Boolean(state.scanningScope);
     document
-      .querySelectorAll("[data-start-analyze], [data-start-clean], [data-start-purge], [data-rescan-scope]")
+      .querySelectorAll("[data-start-analyze], [data-start-clean], [data-start-purge], [data-rescan-scope], [data-refresh-apps], #btn-uninstall-refresh")
       .forEach((el) => {
         el.disabled = anyRunning;
       });
@@ -303,6 +314,8 @@
       detail = "正在按项目标志文件扫描构建产物，自动跳过白名单与符号链接…";
     } else if (scope === "clean") {
       detail = "正在只读预演旧安装包与明确安全的用户级缓存…";
+    } else if (scope === "uninstall") {
+      detail = "正在只读枚举本机已安装应用并统计体积…";
     }
 
     progSlot.innerHTML = `
@@ -1282,7 +1295,243 @@
   }
 
   // =========================================================================
-  // 4 & 5. 白名单与诊断设置
+  // 4. 软件卸载（已安装应用清单 + 展开核对关联残留）
+  // =========================================================================
+  function appAvatarMeta(name) {
+    const clean = String(name || "A").trim();
+    const first = clean.charAt(0).toUpperCase() || "A";
+    let hash = 0;
+    for (let i = 0; i < clean.length; i += 1) {
+      hash = (hash * 31 + clean.charCodeAt(i)) >>> 0;
+    }
+    return {
+      initial: first,
+      colorVar: `var(--tile-${hash % 8})`,
+    };
+  }
+
+  function confidenceLabelZh(conf) {
+    if (conf === "exact") return "精确匹配";
+    if (conf === "high") return "高置信";
+    return "中置信·请核对";
+  }
+
+  function triggerListApps() {
+    state.errors.uninstall = null;
+    state.notices.uninstall = null;
+    state.scanningScope = "uninstall";
+    renderBanners("uninstall");
+    renderScanControls("uninstall");
+    postCommand({ type: "list_apps" });
+  }
+
+  function renderUninstallPanel() {
+    const container = document.getElementById("uninstall-content");
+    const subEl = document.getElementById("uninstall-meta-sub");
+    if (!container) return;
+
+    document.querySelectorAll("[data-uninstall-sort]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.uninstallSort === state.uninstallSort);
+    });
+
+    if (!state.appsReport) {
+      container.innerHTML = `
+        <div class="hero-stage" style="padding:48px 24px;">
+          <div class="glacier-orb glacier-orb-sm">
+            <div class="glacier-orb-glow"></div>
+            ${buildGlacierDialSvg(68, 126, 4, true)}
+            <div class="glacier-orb-center">
+              <img class="glacier-orb-logo" src="./logo.png" width="66" height="66" alt="" />
+            </div>
+          </div>
+          <div class="hero-copy">
+            <h2 class="hero-title" style="font-size:21px;">准备扫描已安装应用</h2>
+            <p class="hero-sub">只读枚举第三方应用与关联残留，未勾选残留绝不删除，确认后移入系统${escapeHtml(state.trashLabel)}。</p>
+          </div>
+          <div class="hero-cta-row">
+            <button class="btn btn-pill-primary btn-sm-pill" type="button" data-refresh-apps="1">扫描已安装应用</button>
+          </div>
+        </div>`;
+      return;
+    }
+
+    const searchInput = document.getElementById("uninstall-search-input");
+    const query = (searchInput ? searchInput.value : "").trim().toLowerCase();
+    const allApps = state.appsReport.apps || [];
+
+    const filtered = allApps.filter((app) => {
+      if (!query) return true;
+      return (
+        String(app.name || "").toLowerCase().includes(query) ||
+        String(app.publisher || "").toLowerCase().includes(query) ||
+        String(app.bundle_id || "").toLowerCase().includes(query)
+      );
+    });
+
+    const sorted = filtered.slice().sort((a, b) => {
+      if (state.uninstallSort === "name") {
+        return String(a.name || "").localeCompare(String(b.name || ""), "zh-CN");
+      }
+      return (Number(b.size_bytes) || 0) - (Number(a.size_bytes) || 0);
+    });
+
+    if (subEl) {
+      const filterNote = query ? `（筛选出 ${sorted.length} 个）` : "";
+      subEl.textContent = `共 ${allApps.length} 个应用${filterNote} · 合计主程序 ${formatBytes(state.appsReport.total_size_bytes)} · 展开逐项核对关联残留`;
+    }
+
+    if (sorted.length === 0) {
+      container.innerHTML = `
+        <div class="hero-stage" style="padding:48px 24px;">
+          <div class="hero-copy">
+            <h2 class="hero-title" style="font-size:19px;">${query ? "没有匹配该关键词的应用" : "未检测到可管理的第三方应用"}</h2>
+            <p class="hero-sub">${query ? "请更换关键词或清空搜索框查看全部应用。" : "系统核心内置组件已自动受保护隐藏，点击右上角可重新扫描。"}</p>
+          </div>
+        </div>`;
+      return;
+    }
+
+    const selectedMap = state.selected.uninstall;
+    const rowsHtml = sorted
+      .map((app) => {
+        const isExpanded = state.expandedAppIds.has(app.id);
+        const avatar = appAvatarMeta(app.name);
+        const versionTag = app.version ? `<span class="tag-subtle">v${escapeHtml(app.version)}</span>` : "";
+        const subParts = [];
+        if (app.publisher) subParts.push(app.publisher);
+        if (app.bundle_id) subParts.push(app.bundle_id);
+        else if (app.install_path) subParts.push(shortenPath(app.install_path));
+        subParts.push(app.is_user_scope ? "用户级安装" : "系统级安装");
+        const sizeLabel = app.size_bytes > 0 ? formatBytes(app.size_bytes) : "展开查看";
+
+        let drawerHtml = "";
+        if (isExpanded) {
+          drawerHtml = renderResidualDrawerHtml(app, selectedMap);
+        }
+
+        return `
+          <div class="app-list-item ${isExpanded ? "expanded" : ""}">
+            <div class="app-summary-row" data-toggle-app-id="${escapeHtml(app.id)}">
+              <div class="app-avatar" style="background-color:${avatar.colorVar};">${escapeHtml(avatar.initial)}</div>
+              <div class="app-meta-col">
+                <div class="app-name-line">
+                  <span class="app-name" title="${escapeHtml(app.name)}">${escapeHtml(app.name)}</span>
+                  ${versionTag}
+                </div>
+                <span class="app-sub mono" title="${escapeHtml(subParts.join(" · "))}">${escapeHtml(subParts.join(" · "))}</span>
+              </div>
+              <span class="app-size-col num">${escapeHtml(sizeLabel)}</span>
+              <span class="app-expand-chevron">
+                <span>${isExpanded ? "收起" : "核对残留"}</span>
+                ${ICON_CHEVRON}
+              </span>
+            </div>
+            ${drawerHtml}
+          </div>`;
+      })
+      .join("");
+
+    container.innerHTML = `<div class="group-card">${rowsHtml}</div>`;
+  }
+
+  function renderResidualDrawerHtml(app, selectedMap) {
+    if (state.loadingAppIds.has(app.id)) {
+      return `
+        <div class="residual-drawer">
+          <div class="residual-loading">正在只读检索「${escapeHtml(app.name)}」的关联支持数据、缓存、偏好设置与启动项…</div>
+        </div>`;
+    }
+
+    const inspect = state.appInspects.get(app.id);
+    if (!inspect) {
+      return `
+        <div class="residual-drawer">
+          <div class="residual-loading">等待加载残留清单…</div>
+        </div>`;
+    }
+
+    const nativeBtnHtml = app.has_native_uninstaller
+      ? `<button class="btn btn-accent-soft" type="button" data-launch-native-uninstall="${escapeHtml(app.id)}">启动官方卸载程序</button>`
+      : "";
+
+    const quickBtnsHtml =
+      inspect.items.length > 0
+        ? `<div class="seg-switch">
+            ${
+              app.can_trash_main_app
+                ? `<button class="seg-switch-btn" type="button" data-app-select-main="${escapeHtml(app.id)}">仅选主程序</button>`
+                : ""
+            }
+            <button class="seg-switch-btn" type="button" data-app-select-all="${escapeHtml(app.id)}">本应用全选</button>
+            <button class="seg-switch-btn" type="button" data-app-select-none="${escapeHtml(app.id)}">取消勾选</button>
+          </div>`
+        : "";
+
+    const drawerNote = app.has_native_uninstaller
+      ? "Windows 建议先点击「启动官方卸载程序」移除注册表与服务，再勾选下方关联残留移入回收站。"
+      : `仅主程序可快捷勾选，全部关联残留默认不勾选，请逐条确认后再移入${state.trashLabel}。`;
+
+    let tableHtml = "";
+    if (inspect.items.length === 0) {
+      tableHtml = `<div class="residual-loading">未在用户配置与缓存目录中发现关联残留项${
+        app.has_native_uninstaller ? "；如需卸载软件请点击上方「启动官方卸载程序」。" : "。"
+      }</div>`;
+    } else {
+      const rows = inspect.items
+        .map((item) => {
+          const checked = selectedMap.has(item.path) ? "checked" : "";
+          return `
+            <div class="residual-row">
+              <input class="mint-check row-checkbox" type="checkbox" ${checked}
+                data-select-scope="uninstall"
+                data-path="${escapeHtml(item.path)}"
+                data-size="${item.size_bytes}" />
+              <div class="residual-kind-cell">
+                <span class="residual-kind-label">${escapeHtml(item.kind_label)}</span>
+                <span class="residual-conf-label">${escapeHtml(confidenceLabelZh(item.confidence))}</span>
+              </div>
+              <div class="residual-path-cell">
+                <span class="residual-path-text mono" title="${escapeHtml(item.path)}">${escapeHtml(shortenPath(item.path))}</span>
+                <span class="residual-reason-text">${escapeHtml(item.reason)}</span>
+              </div>
+              <span class="check-row-size num">${formatBytes(item.size_bytes)}</span>
+              <div class="row-hover-actions">
+                <button class="btn btn-xs btn-ghost" type="button" data-reveal-path="${escapeHtml(item.path)}">定位</button>
+                <button class="btn btn-xs btn-ghost" type="button" data-whitelist-path="${escapeHtml(item.path)}">白名单</button>
+              </div>
+            </div>`;
+        })
+        .join("");
+      tableHtml = `<div class="residual-table">${rows}</div>`;
+    }
+
+    const skippedHtml =
+      inspect.protected_skipped && inspect.protected_skipped.length > 0
+        ? `<div class="residual-protected-note">安全拦截：已按防误删黑名单或白名单自动跳过 ${inspect.protected_skipped.length} 处受保护路径。</div>`
+        : "";
+
+    const residualCount = inspect.items.filter((it) => it.kind !== "application").length;
+    const summaryTitle = `共发现 ${inspect.items.length} 项（含 ${residualCount} 项关联残留 · ${formatBytes(inspect.residual_bytes)}）`;
+
+    return `
+      <div class="residual-drawer">
+        <div class="residual-drawer-head">
+          <div class="residual-drawer-info">
+            <span class="residual-drawer-title num">${escapeHtml(summaryTitle)}</span>
+            <span class="residual-drawer-note">${escapeHtml(drawerNote)}</span>
+          </div>
+          <div class="residual-drawer-actions">
+            ${nativeBtnHtml}
+            ${quickBtnsHtml}
+          </div>
+        </div>
+        ${tableHtml}
+        ${skippedHtml}
+      </div>`;
+  }
+
+  // =========================================================================
+  // 5 & 6. 白名单与诊断设置
   // =========================================================================
   function renderWhitelistPanel() {
     const entries = (state.config.whitelist && state.config.whitelist.entries) || [];
@@ -1466,7 +1715,9 @@
         ? "analyzer"
         : pending.scope === "purge"
           ? "purge"
-          : "cache";
+          : pending.scope === "uninstall"
+            ? "uninstall"
+            : "cache";
 
     const scanRoot =
       pending.scope === "analyze" && state.analyzeView ? state.analyzeView.root_path : null;
@@ -1529,6 +1780,31 @@
       );
       recalcReportTotals(state.cleanReport);
       renderCandidateGroups("clean", state.cleanReport);
+    } else if (scope === "uninstall") {
+      let removedMainApp = false;
+      for (const [appId, inspect] of state.appInspects.entries()) {
+        const before = inspect.items.length;
+        inspect.items = inspect.items.filter((it) => {
+          if (deletedSet.has(it.path)) {
+            if (it.kind === "application") removedMainApp = true;
+            return false;
+          }
+          return true;
+        });
+        if (inspect.items.length !== before) {
+          inspect.total_bytes = inspect.items.reduce((s, it) => s + (Number(it.size_bytes) || 0), 0);
+          inspect.residual_bytes = inspect.items
+            .filter((it) => it.kind !== "application")
+            .reduce((s, it) => s + (Number(it.size_bytes) || 0), 0);
+          state.appInspects.set(appId, inspect);
+        }
+      }
+      if (removedMainApp && state.appsReport) {
+        state.appsReport.apps = state.appsReport.apps.filter(
+          (a) => !a.install_path || !deletedSet.has(a.install_path),
+        );
+      }
+      renderUninstallPanel();
     } else if (scope === "analyze" && state.analyzeView) {
       state.analyzeView.children = state.analyzeView.children.filter(
         (c) => !deletedSet.has(c.path),
@@ -1737,6 +2013,25 @@
         renderSelectionActionBar();
         break;
       }
+      case "apps_list": {
+        state.scanningScope = null;
+        state.appsLoaded = true;
+        state.appsReport = evt.report;
+        state.errors.uninstall = null;
+        renderScanControls("uninstall");
+        renderBanners("uninstall");
+        renderUninstallPanel();
+        break;
+      }
+      case "app_inspect": {
+        const report = evt.report;
+        if (report && report.app && report.app.id) {
+          state.loadingAppIds.delete(report.app.id);
+          state.appInspects.set(report.app.id, report);
+          renderUninstallPanel();
+        }
+        break;
+      }
       case "scan_cancelled": {
         const prev = state.scanningScope;
         state.scanningScope = null;
@@ -1864,6 +2159,24 @@
         old_installer_days: Number(state.config.old_installer_days) || 30,
       });
     });
+
+    // 软件卸载顶栏静态控件（搜索框独立常驻，绝不在 render 时覆写输入）
+    const uninstallSearch = document.getElementById("uninstall-search-input");
+    if (uninstallSearch) {
+      uninstallSearch.addEventListener("input", () => {
+        renderUninstallPanel();
+      });
+    }
+    const uninstallRefresh = document.getElementById("btn-uninstall-refresh");
+    if (uninstallRefresh) {
+      uninstallRefresh.addEventListener("click", () => {
+        state.appInspects.clear();
+        state.expandedAppIds.clear();
+        state.selected.uninstall.clear();
+        renderSelectionActionBar();
+        triggerListApps();
+      });
+    }
 
     // 白名单顶栏静态控件
     document.getElementById("btn-whitelist-pick").addEventListener("click", () => {
@@ -2118,6 +2431,59 @@
           }
           return;
         }
+        if (btn.dataset.refreshApps) {
+          triggerListApps();
+          return;
+        }
+        if (btn.dataset.uninstallSort) {
+          state.uninstallSort = btn.dataset.uninstallSort;
+          renderUninstallPanel();
+          return;
+        }
+        if (btn.dataset.launchNativeUninstall) {
+          postCommand({
+            type: "launch_native_uninstaller",
+            app_id: btn.dataset.launchNativeUninstall,
+          });
+          return;
+        }
+        if (btn.dataset.appSelectMain) {
+          const inspect = state.appInspects.get(btn.dataset.appSelectMain);
+          if (inspect) {
+            for (const it of inspect.items) {
+              if (it.kind === "application") {
+                state.selected.uninstall.set(it.path, { path: it.path, size_bytes: it.size_bytes });
+              } else {
+                state.selected.uninstall.delete(it.path);
+              }
+            }
+            refreshScopeListCheckboxes("uninstall");
+            renderSelectionActionBar();
+          }
+          return;
+        }
+        if (btn.dataset.appSelectAll) {
+          const inspect = state.appInspects.get(btn.dataset.appSelectAll);
+          if (inspect) {
+            for (const it of inspect.items) {
+              state.selected.uninstall.set(it.path, { path: it.path, size_bytes: it.size_bytes });
+            }
+            refreshScopeListCheckboxes("uninstall");
+            renderSelectionActionBar();
+          }
+          return;
+        }
+        if (btn.dataset.appSelectNone) {
+          const inspect = state.appInspects.get(btn.dataset.appSelectNone);
+          if (inspect) {
+            for (const it of inspect.items) {
+              state.selected.uninstall.delete(it.path);
+            }
+            refreshScopeListCheckboxes("uninstall");
+            renderSelectionActionBar();
+          }
+          return;
+        }
         if (btn.dataset.selectNone) {
           const scope = btn.dataset.selectNone;
           if (state.selected[scope]) {
@@ -2144,6 +2510,24 @@
           renderAnalyzeView();
           return;
         }
+      }
+
+      // 点击软件卸载行展开/收起关联残留核对抽屉
+      const appRow = ev.target.closest("[data-toggle-app-id]");
+      if (appRow) {
+        const appId = appRow.dataset.toggleAppId;
+        if (state.expandedAppIds.has(appId)) {
+          state.expandedAppIds.delete(appId);
+          renderUninstallPanel();
+        } else {
+          state.expandedAppIds.add(appId);
+          if (!state.appInspects.has(appId) && !state.loadingAppIds.has(appId)) {
+            state.loadingAppIds.add(appId);
+            postCommand({ type: "inspect_app", app_id: appId });
+          }
+          renderUninstallPanel();
+        }
+        return;
       }
 
       // 点击左侧目录列表行下钻
@@ -2181,6 +2565,7 @@
     renderAnalyzeHero();
     renderCleanHero();
     renderPurgeHero();
+    renderUninstallPanel();
     renderWhitelistPanel();
     renderDiagnosticsPanel();
     requestAnimationFrame(() => updatePillIndicator(true));

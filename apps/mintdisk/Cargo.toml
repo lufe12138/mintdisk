@@ -12,6 +12,7 @@ mintdisk-analyzer = { path = "../../crates/mintdisk-analyzer" }
 mintdisk-cleaner = { path = "../../crates/mintdisk-cleaner" }
 mintdisk-core = { path = "../../crates/mintdisk-core" }
 mintdisk-safety = { path = "../../crates/mintdisk-safety" }
+mintdisk-uninstaller = { path = "../../crates/mintdisk-uninstaller" }
 png.workspace = true
 rfd.workspace = true
 serde.workspace = true

@@ -11,7 +11,7 @@ pub use logging::{
     build_diagnostic_report,
 };
 pub use model::{
-    CleanCandidate, CleanModule, DeleteMode, DiskVolumeInfo, PhysicalSizeInfo, PlatformTrash,
-    RiskLevel, TrashError,
+    CleanCandidate, CleanModule, DeleteMode, DiskVolumeInfo, PhysicalSizeInfo, PlatformAppRecord,
+    PlatformTrash, RiskLevel, TrashError,
 };
 pub use redact::{redact_path, redact_text};
