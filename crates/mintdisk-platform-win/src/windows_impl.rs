@@ -14,6 +14,7 @@ use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
     CoInitializeEx, CoUninitialize,
 };
+use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
 use windows::Win32::UI::Shell::{
     FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING,
     FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FileOperation, IFileOperation,
@@ -359,4 +360,16 @@ fn query_compressed_file_size(path: &Path) -> Option<u64> {
         return None;
     }
     Some(((high as u64) << 32) | (low as u64))
+}
+
+/// 当用户直接从资源管理器双击启动桌面界面（控制台仅归当前进程独占）时，释放自动弹出的黑框控制台；
+/// 若用户是在已有终端（cmd / PowerShell）中运行命令，则绝不影响原终端窗口。
+pub fn detach_console_if_owned() {
+    let mut pids = [0u32; 2];
+    // SAFETY: pids 为有效定长数组切片。
+    let count = unsafe { GetConsoleProcessList(&mut pids) };
+    if count == 1 {
+        // SAFETY: 当前进程独占此控制台，安全释放避免残留黑色命令行窗口。
+        let _ = unsafe { FreeConsole() };
+    }
 }

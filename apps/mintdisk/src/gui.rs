@@ -1,0 +1,184 @@
+use crate::bridge::{BackendEvent, BridgeState, FrontendCommand};
+use crate::cli::APP_VERSION;
+use mintdisk_core::{AppConfig, AppLogger, AppPaths, build_diagnostic_report};
+use std::borrow::Cow;
+use std::fs;
+use std::process::ExitCode;
+use tao::dpi::LogicalSize;
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tao::window::WindowBuilder;
+use wry::WebViewBuilder;
+use wry::http::header::CONTENT_TYPE;
+use wry::http::{Request, Response, StatusCode};
+
+const INDEX_HTML: &[u8] = include_bytes!("../ui/index.html");
+const STYLES_CSS: &[u8] = include_bytes!("../ui/styles.css");
+const APP_JS: &[u8] = include_bytes!("../ui/app.js");
+
+enum UserEvent {
+    IpcRaw(String),
+    Emit(Box<BackendEvent>),
+}
+
+pub fn run_gui(paths: AppPaths, logger: AppLogger, config: AppConfig) -> ExitCode {
+    #[cfg(target_os = "windows")]
+    mintdisk_platform_win::detach_console_if_owned();
+
+    logger.info("gui", &format!("启动 MintDisk {APP_VERSION} 桌面界面"));
+
+    let state = BridgeState::new(paths, logger.clone(), config);
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+
+    let window = match WindowBuilder::new()
+        .with_title("MintDisk — 薄荷清盘")
+        .with_inner_size(LogicalSize::new(1120.0, 760.0))
+        .with_min_inner_size(LogicalSize::new(900.0, 600.0))
+        .build(&event_loop)
+    {
+        Ok(w) => w,
+        Err(err) => {
+            logger.error("gui", &format!("创建主窗口失败: {err}"));
+            eprintln!("创建主窗口失败: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let ipc_proxy = proxy.clone();
+    let builder = WebViewBuilder::new()
+        .with_custom_protocol("mintdisk".into(), |_id, req| serve_embedded_asset(req))
+        .with_url("mintdisk://localhost/")
+        .with_ipc_handler(move |req| {
+            let _ = ipc_proxy.send_event(UserEvent::IpcRaw(req.into_body()));
+        });
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let webview_res = builder.build(&window);
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let webview_res = {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        match window.default_vbox() {
+            Some(vbox) => builder.build_gtk(vbox),
+            None => Err(wry::Error::Message("无法获取 GTK 容器".to_string())),
+        }
+    };
+
+    let webview = match webview_res {
+        Ok(wv) => wv,
+        Err(err) => {
+            logger.error("gui", &format!("初始化 WebView 失败: {err}"));
+            eprintln!("初始化 WebView 失败: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                // 关窗即立刻取消一切扫描线程并彻底退出（0 MB / 0% CPU 零后台常驻）
+                state.cancel_active();
+                state.logger.info("gui", "主窗口关闭，彻底退出进程");
+                *control_flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(UserEvent::Emit(backend_event)) => {
+                push_event_to_webview(&webview, &backend_event, &state.logger);
+            }
+            Event::UserEvent(UserEvent::IpcRaw(raw_json)) => {
+                match serde_json::from_str::<FrontendCommand>(&raw_json) {
+                    Ok(FrontendCommand::PickFolder { target_field }) => {
+                        if let Some(picked) =
+                            rfd::FileDialog::new().set_parent(&window).pick_folder()
+                        {
+                            let evt = BackendEvent::FolderPicked {
+                                target_field,
+                                path: picked.display().to_string(),
+                            };
+                            push_event_to_webview(&webview, &evt, &state.logger);
+                        }
+                    }
+                    Ok(FrontendCommand::ExportDiagnostics) => {
+                        if let Some(dest) = rfd::FileDialog::new()
+                            .set_parent(&window)
+                            .set_file_name("mintdisk-diagnostics.txt")
+                            .save_file()
+                        {
+                            let cfg = state.config.lock().unwrap().clone();
+                            let content =
+                                build_diagnostic_report(&state.paths, &cfg, APP_VERSION, 200);
+                            let evt = match fs::write(&dest, content) {
+                                Ok(()) => BackendEvent::ExportDone {
+                                    path: dest.display().to_string(),
+                                },
+                                Err(err) => BackendEvent::ActionError {
+                                    scope: "diagnostics".to_string(),
+                                    message: format!("导出诊断报告失败: {err}"),
+                                },
+                            };
+                            push_event_to_webview(&webview, &evt, &state.logger);
+                        }
+                    }
+                    Ok(cmd) => {
+                        let emit_proxy = proxy.clone();
+                        state.handle_background_command(cmd, move |evt| {
+                            let _ = emit_proxy.send_event(UserEvent::Emit(Box::new(evt)));
+                        });
+                    }
+                    Err(err) => {
+                        state
+                            .logger
+                            .error("ipc", &format!("解析前端消息失败: {err}"));
+                        let evt = BackendEvent::ActionError {
+                            scope: "global".to_string(),
+                            message: format!("前后端消息格式异常: {err}"),
+                        };
+                        push_event_to_webview(&webview, &evt, &state.logger);
+                    }
+                }
+            }
+            _ => {}
+        }
+    });
+}
+
+fn serve_embedded_asset(req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+    let path = req.uri().path();
+    let (body, content_type, status): (&'static [u8], &'static str, StatusCode) = match path {
+        "/" | "/index.html" => (INDEX_HTML, "text/html; charset=utf-8", StatusCode::OK),
+        "/styles.css" => (STYLES_CSS, "text/css; charset=utf-8", StatusCode::OK),
+        "/app.js" => (
+            APP_JS,
+            "application/javascript; charset=utf-8",
+            StatusCode::OK,
+        ),
+        _ => (b"Not Found", "text/plain; charset=utf-8", StatusCode::NOT_FOUND),
+    };
+
+    Response::builder()
+        .status(status)
+        .header(CONTENT_TYPE, content_type)
+        .body(Cow::Borrowed(body))
+        .unwrap_or_else(|_| Response::new(Cow::Borrowed(b"Internal Error")))
+}
+
+fn push_event_to_webview(webview: &wry::WebView, event: &BackendEvent, logger: &AppLogger) {
+    let Ok(json) = serde_json::to_string(event) else {
+        logger.error("ipc", "序列化后端事件失败");
+        return;
+    };
+    // 转义 Unicode 行分隔符，避免 evaluate_script 语法被特殊文件名破坏
+    let safe_json = json
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
+    let script = format!("window.__MINTDISK_RECEIVE__ && window.__MINTDISK_RECEIVE__({safe_json});");
+    if let Err(err) = webview.evaluate_script(&script) {
+        logger.error("ipc", &format!("推送前端事件失败: {err}"));
+    }
+}

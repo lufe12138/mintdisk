@@ -1,0 +1,777 @@
+use crate::cli::APP_VERSION;
+use mintdisk_analyzer::{AnalysisReport, AnalyzeOptions, LargeFileEntry, ScanProgress, analyze_directory};
+use mintdisk_cleaner::{
+    CleanScanReport, InstallerOptions, PurgeOptions, scan_caches, scan_installers, scan_purge,
+};
+use mintdisk_core::{
+    AppConfig, AppLogger, AppPaths, CleanModule, DeleteMode, OperationAuditLog, PlatformTrash,
+    ScanCancelToken, ThemeMode, build_diagnostic_report,
+};
+use mintdisk_safety::{
+    DeleteBatchReport, DeleteRequest, DeleteStatus, GuardContext, PathGuard, SafeDeleter,
+};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+const MAX_CHILDREN_PER_VIEW: usize = 200;
+
+/// 前端发送给 Rust 后端的命令消息。
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FrontendCommand {
+    Init,
+    PickFolder {
+        target_field: String,
+    },
+    StartAnalyze {
+        path: String,
+        top_files_limit: Option<usize>,
+    },
+    BrowseAnalyzeNode {
+        node_id: usize,
+    },
+    StartPurge {
+        roots: Vec<String>,
+        active_project_days: u32,
+        include_xcode: bool,
+    },
+    StartClean {
+        include_installers: bool,
+        include_caches: bool,
+        installer_days: u32,
+    },
+    CancelScan,
+    ExecuteDelete {
+        scope: String,
+        module: CleanModule,
+        mode: DeleteMode,
+        items: Vec<DeleteItemInput>,
+        scan_root: Option<String>,
+    },
+    AddWhitelist {
+        path: String,
+    },
+    RemoveWhitelist {
+        path: String,
+    },
+    UpdateSettings {
+        theme: ThemeMode,
+        active_project_days: u32,
+        old_installer_days: u32,
+    },
+    LoadDiagnostics,
+    ExportDiagnostics,
+    RevealPath {
+        path: String,
+    },
+    OpenLogsDir,
+    OpenFdaSettings,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeleteItemInput {
+    pub path: String,
+    pub expected_bytes: u64,
+}
+
+/// 推送给前端界面的事件消息。
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum BackendEvent {
+    InitData {
+        version: String,
+        os: String,
+        arch: String,
+        trash_label: String,
+        default_analyze_dir: String,
+        default_purge_dir: String,
+        data_dir: String,
+        logs_dir: String,
+        fda_settings_url: Option<String>,
+        config: AppConfig,
+    },
+    FolderPicked {
+        target_field: String,
+        path: String,
+    },
+    AnalyzeProgress {
+        progress: ScanProgress,
+    },
+    AnalyzeView {
+        view: AnalyzeViewData,
+    },
+    PurgeComplete {
+        report: CleanScanReport,
+    },
+    CleanComplete {
+        report: CleanScanReport,
+    },
+    ScanCancelled,
+    DeleteComplete {
+        scope: String,
+        report: UiDeleteReport,
+    },
+    ConfigUpdated {
+        config: AppConfig,
+    },
+    DiagnosticsData {
+        report: String,
+        app_logs: Vec<String>,
+        op_logs: Vec<String>,
+    },
+    ExportDone {
+        path: String,
+    },
+    ActionNotice {
+        scope: String,
+        message: String,
+    },
+    ActionError {
+        scope: String,
+        message: String,
+    },
+}
+
+#[derive(Debug, Serialize)]
+pub struct BreadcrumbItem {
+    pub id: usize,
+    pub name: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DirChildItem {
+    pub id: usize,
+    pub name: String,
+    pub path: String,
+    pub physical_bytes: u64,
+    pub logical_bytes: u64,
+    pub file_count: u64,
+    pub dir_count: u64,
+    pub share_percent: f64,
+    pub is_protected: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AnalyzeViewData {
+    pub root_path: String,
+    pub current_node_id: usize,
+    pub current_path: String,
+    pub current_physical_bytes: u64,
+    pub current_logical_bytes: u64,
+    pub current_file_count: u64,
+    pub current_dir_count: u64,
+    pub breadcrumbs: Vec<BreadcrumbItem>,
+    pub children: Vec<DirChildItem>,
+    pub total_children_count: usize,
+    pub top_files: Vec<LargeFileEntry>,
+    pub total_physical_bytes: u64,
+    pub total_logical_bytes: u64,
+    pub total_files: u64,
+    pub total_dirs: u64,
+    pub hardlink_dedup_count: u64,
+    pub cloud_placeholder_count: u64,
+    pub skipped_symlinks: u64,
+    pub access_denied_count: u64,
+    pub access_denied_samples: Vec<String>,
+    pub cancelled: bool,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UiDeleteOutcome {
+    pub path: String,
+    pub status: String,
+    pub reclaimed_bytes: u64,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UiDeleteReport {
+    pub succeeded: usize,
+    pub blocked: usize,
+    pub failed: usize,
+    pub reclaimed_bytes: u64,
+    pub cancelled: bool,
+    pub outcomes: Vec<UiDeleteOutcome>,
+}
+
+impl From<DeleteBatchReport> for UiDeleteReport {
+    fn from(report: DeleteBatchReport) -> Self {
+        let outcomes = report
+            .outcomes
+            .into_iter()
+            .map(|o| UiDeleteOutcome {
+                path: o.path.display().to_string(),
+                status: match o.status {
+                    DeleteStatus::Deleted => "deleted".to_string(),
+                    DeleteStatus::Blocked => "blocked".to_string(),
+                    DeleteStatus::Failed => "failed".to_string(),
+                },
+                reclaimed_bytes: o.reclaimed_bytes,
+                reason: o.reason,
+            })
+            .collect();
+        Self {
+            succeeded: report.succeeded,
+            blocked: report.blocked,
+            failed: report.failed,
+            reclaimed_bytes: report.reclaimed_bytes,
+            cancelled: report.cancelled,
+            outcomes,
+        }
+    }
+}
+
+/// 跨线程共享的桌面应用运行状态。
+#[derive(Clone)]
+pub struct BridgeState {
+    pub paths: AppPaths,
+    pub logger: AppLogger,
+    pub audit_log: OperationAuditLog,
+    pub config: Arc<Mutex<AppConfig>>,
+    pub active_cancel: Arc<Mutex<Option<ScanCancelToken>>>,
+    pub last_analysis: Arc<Mutex<Option<AnalysisReport>>>,
+}
+
+impl BridgeState {
+    pub fn new(paths: AppPaths, logger: AppLogger, config: AppConfig) -> Self {
+        let audit_log = OperationAuditLog::from_paths(&paths);
+        Self {
+            paths,
+            logger,
+            audit_log,
+            config: Arc::new(Mutex::new(config)),
+            active_cancel: Arc::new(Mutex::new(None)),
+            last_analysis: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// 取消当前正在运行的扫描或批量任务（切页、停止或关窗时调用）。
+    pub fn cancel_active(&self) {
+        if let Some(token) = self.active_cancel.lock().unwrap().take() {
+            token.cancel();
+        }
+    }
+
+    /// 启动新一轮任务并注册新的取消令牌，同时先取消上一轮残留任务。
+    pub fn begin_cancellable_task(&self) -> ScanCancelToken {
+        let mut guard = self.active_cancel.lock().unwrap();
+        if let Some(prev) = guard.take() {
+            prev.cancel();
+        }
+        let token = ScanCancelToken::new();
+        *guard = Some(token.clone());
+        token
+    }
+
+    pub fn build_init_event(&self) -> BackendEvent {
+        let cfg = self.config.lock().unwrap().clone();
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        let default_analyze_dir = dirs::download_dir().unwrap_or_else(|| home.clone());
+        let default_purge_dir = detect_default_code_dir(&home);
+
+        #[cfg(target_os = "macos")]
+        let (trash_label, fda_settings_url) = (
+            "废纸篓".to_string(),
+            Some(mintdisk_platform_mac::FULL_DISK_ACCESS_SETTINGS_URL.to_string()),
+        );
+        #[cfg(not(target_os = "macos"))]
+        let (trash_label, fda_settings_url) = ("回收站".to_string(), None);
+
+        BackendEvent::InitData {
+            version: APP_VERSION.to_string(),
+            os: std::env::consts::OS.to_string(),
+            arch: std::env::consts::ARCH.to_string(),
+            trash_label,
+            default_analyze_dir: default_analyze_dir.display().to_string(),
+            default_purge_dir: default_purge_dir.display().to_string(),
+            data_dir: self.paths.data_dir.display().to_string(),
+            logs_dir: self.paths.logs_dir.display().to_string(),
+            fda_settings_url,
+            config: cfg,
+        }
+    }
+
+    pub fn build_diagnostics_event(&self) -> BackendEvent {
+        let cfg = self.config.lock().unwrap().clone();
+        let report = build_diagnostic_report(&self.paths, &cfg, APP_VERSION, 120);
+        let app_logs = self.logger.read_recent(120).unwrap_or_default();
+        let op_logs = self.audit_log.read_recent(120).unwrap_or_default();
+        BackendEvent::DiagnosticsData {
+            report,
+            app_logs,
+            op_logs,
+        }
+    }
+
+    pub fn handle_background_command<F>(&self, cmd: FrontendCommand, emit: F)
+    where
+        F: Fn(BackendEvent) + Send + Sync + 'static,
+    {
+        match cmd {
+            FrontendCommand::Init => {
+                emit(self.build_init_event());
+                emit(self.build_diagnostics_event());
+            }
+            FrontendCommand::StartAnalyze {
+                path,
+                top_files_limit,
+            } => {
+                let target = PathBuf::from(path.trim());
+                if path.trim().is_empty() {
+                    emit(BackendEvent::ActionError {
+                        scope: "analyze".to_string(),
+                        message: "请先选择或输入要分析的目录路径".to_string(),
+                    });
+                    return;
+                }
+                let token = self.begin_cancellable_task();
+                let state = self.clone();
+                let emit = Arc::new(emit);
+                let emit_progress = Arc::clone(&emit);
+                std::thread::spawn(move || {
+                    let options = AnalyzeOptions {
+                        top_files_limit: top_files_limit.unwrap_or(100),
+                        ..AnalyzeOptions::default()
+                    };
+                    let progress_cb = move |progress: ScanProgress| {
+                        emit_progress(BackendEvent::AnalyzeProgress { progress });
+                    };
+                    match analyze_directory(&target, &options, Some(&token), Some(&progress_cb)) {
+                        Ok(report) => {
+                            let whitelist = state.config.lock().unwrap().whitelist.clone();
+                            let guard = PathGuard::new(GuardContext::from_system(
+                                Some(&state.paths),
+                                whitelist,
+                            ));
+                            let view = build_analyze_view(&report, 0, &guard);
+                            *state.last_analysis.lock().unwrap() = Some(report);
+                            emit(BackendEvent::AnalyzeView { view });
+                        }
+                        Err(err) => {
+                            state
+                                .logger
+                                .error("analyzer", &format!("磁盘分析失败: {err}"));
+                            emit(BackendEvent::ActionError {
+                                scope: "analyze".to_string(),
+                                message: err.to_string(),
+                            });
+                        }
+                    }
+                });
+            }
+            FrontendCommand::BrowseAnalyzeNode { node_id } => {
+                let report_guard = self.last_analysis.lock().unwrap();
+                if let Some(report) = report_guard.as_ref() {
+                    let whitelist = self.config.lock().unwrap().whitelist.clone();
+                    let guard =
+                        PathGuard::new(GuardContext::from_system(Some(&self.paths), whitelist));
+                    let view = build_analyze_view(report, node_id, &guard);
+                    emit(BackendEvent::AnalyzeView { view });
+                }
+            }
+            FrontendCommand::StartPurge {
+                roots,
+                active_project_days,
+                include_xcode,
+            } => {
+                let parsed_roots: Vec<PathBuf> = roots
+                    .into_iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                    .collect();
+                if parsed_roots.is_empty() && !include_xcode {
+                    emit(BackendEvent::ActionError {
+                        scope: "purge".to_string(),
+                        message: "请至少选择一个代码目录再开始扫描".to_string(),
+                    });
+                    return;
+                }
+                let token = self.begin_cancellable_task();
+                let state = self.clone();
+                std::thread::spawn(move || {
+                    let whitelist = state.config.lock().unwrap().whitelist.clone();
+                    let guard =
+                        PathGuard::new(GuardContext::from_system(Some(&state.paths), whitelist));
+                    let options = PurgeOptions {
+                        roots: parsed_roots,
+                        active_project_days,
+                        include_xcode_derived_data: include_xcode,
+                        ..PurgeOptions::default()
+                    };
+                    let report = scan_purge(&options, &guard, Some(&token));
+                    emit(BackendEvent::PurgeComplete { report });
+                });
+            }
+            FrontendCommand::StartClean {
+                include_installers,
+                include_caches,
+                installer_days,
+            } => {
+                if !include_installers && !include_caches {
+                    emit(BackendEvent::ActionError {
+                        scope: "clean".to_string(),
+                        message: "请至少勾选「旧安装包」或「安全缓存」其中一项".to_string(),
+                    });
+                    return;
+                }
+                let token = self.begin_cancellable_task();
+                let state = self.clone();
+                std::thread::spawn(move || {
+                    let whitelist = state.config.lock().unwrap().whitelist.clone();
+                    let guard =
+                        PathGuard::new(GuardContext::from_system(Some(&state.paths), whitelist));
+                    let started = Instant::now();
+                    let mut merged = CleanScanReport::default();
+
+                    if include_installers {
+                        let opts = InstallerOptions::default_user_dirs(installer_days);
+                        merged.merge(scan_installers(&opts, &guard, Some(&token)));
+                    }
+                    if include_caches && !token.is_cancelled() {
+                        merged.merge(scan_caches(&guard, Some(&token)));
+                    }
+                    merged.finalize(started);
+                    emit(BackendEvent::CleanComplete { report: merged });
+                });
+            }
+            FrontendCommand::CancelScan => {
+                self.cancel_active();
+                emit(BackendEvent::ScanCancelled);
+            }
+            FrontendCommand::ExecuteDelete {
+                scope,
+                module,
+                mode,
+                items,
+                scan_root,
+            } => {
+                if items.is_empty() {
+                    emit(BackendEvent::ActionError {
+                        scope,
+                        message: "请先勾选至少一项待清理条目".to_string(),
+                    });
+                    return;
+                }
+                let token = self.begin_cancellable_task();
+                let state = self.clone();
+                std::thread::spawn(move || {
+                    let whitelist = state.config.lock().unwrap().whitelist.clone();
+                    let guard =
+                        PathGuard::new(GuardContext::from_system(Some(&state.paths), whitelist));
+                    let deleter = SafeDeleter::new(
+                        guard,
+                        default_platform_trash(),
+                        state.audit_log.clone(),
+                        state.logger.clone(),
+                    );
+                    let root_path = scan_root
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .map(PathBuf::from);
+                    let requests: Vec<DeleteRequest> = items
+                        .into_iter()
+                        .map(|item| DeleteRequest {
+                            path: PathBuf::from(item.path),
+                            module,
+                            mode,
+                            expected_bytes: item.expected_bytes,
+                            scan_root: root_path.clone(),
+                        })
+                        .collect();
+
+                    let batch_report = deleter.delete_batch(&requests, Some(&token));
+                    emit(BackendEvent::DeleteComplete {
+                        scope,
+                        report: UiDeleteReport::from(batch_report),
+                    });
+                    emit(state.build_diagnostics_event());
+                });
+            }
+            FrontendCommand::AddWhitelist { path } => {
+                let trimmed = path.trim();
+                if trimmed.is_empty() {
+                    emit(BackendEvent::ActionError {
+                        scope: "whitelist".to_string(),
+                        message: "请输入或选择要加入保护白名单的路径".to_string(),
+                    });
+                    return;
+                }
+                let mut cfg = self.config.lock().unwrap();
+                let added = cfg.whitelist.add(PathBuf::from(trimmed));
+                if !added {
+                    emit(BackendEvent::ActionNotice {
+                        scope: "whitelist".to_string(),
+                        message: "该路径已在保护白名单中".to_string(),
+                    });
+                    return;
+                }
+                match cfg.save(&self.paths) {
+                    Ok(()) => {
+                        let snapshot = cfg.clone();
+                        drop(cfg);
+                        emit(BackendEvent::ConfigUpdated { config: snapshot });
+                        emit(BackendEvent::ActionNotice {
+                            scope: "whitelist".to_string(),
+                            message: "已加入保护白名单并保存".to_string(),
+                        });
+                    }
+                    Err(err) => {
+                        self.logger
+                            .error("config", &format!("保存白名单失败: {err}"));
+                        emit(BackendEvent::ActionError {
+                            scope: "whitelist".to_string(),
+                            message: format!("保存白名单失败: {err}"),
+                        });
+                    }
+                }
+            }
+            FrontendCommand::RemoveWhitelist { path } => {
+                let mut cfg = self.config.lock().unwrap();
+                cfg.whitelist.remove(Path::new(path.trim()));
+                match cfg.save(&self.paths) {
+                    Ok(()) => {
+                        let snapshot = cfg.clone();
+                        drop(cfg);
+                        emit(BackendEvent::ConfigUpdated { config: snapshot });
+                    }
+                    Err(err) => {
+                        self.logger
+                            .error("config", &format!("更新白名单失败: {err}"));
+                        emit(BackendEvent::ActionError {
+                            scope: "whitelist".to_string(),
+                            message: format!("更新白名单失败: {err}"),
+                        });
+                    }
+                }
+            }
+            FrontendCommand::UpdateSettings {
+                theme,
+                active_project_days,
+                old_installer_days,
+            } => {
+                let mut cfg = self.config.lock().unwrap();
+                cfg.theme = theme;
+                cfg.active_project_days = active_project_days;
+                cfg.old_installer_days = old_installer_days;
+                match cfg.save(&self.paths) {
+                    Ok(()) => {
+                        let snapshot = cfg.clone();
+                        drop(cfg);
+                        emit(BackendEvent::ConfigUpdated { config: snapshot });
+                        emit(BackendEvent::ActionNotice {
+                            scope: "diagnostics".to_string(),
+                            message: "偏好设置已保存".to_string(),
+                        });
+                    }
+                    Err(err) => {
+                        self.logger
+                            .error("config", &format!("保存偏好设置失败: {err}"));
+                        emit(BackendEvent::ActionError {
+                            scope: "diagnostics".to_string(),
+                            message: format!("保存偏好设置失败: {err}"),
+                        });
+                    }
+                }
+            }
+            FrontendCommand::LoadDiagnostics => {
+                emit(self.build_diagnostics_event());
+            }
+            FrontendCommand::RevealPath { path } => {
+                if let Err(err) = reveal_in_file_manager(Path::new(&path)) {
+                    emit(BackendEvent::ActionError {
+                        scope: "global".to_string(),
+                        message: format!("定位文件失败: {err}"),
+                    });
+                }
+            }
+            FrontendCommand::OpenLogsDir => {
+                let _ = self.paths.ensure_dirs();
+                if let Err(err) = open_directory(&self.paths.logs_dir) {
+                    emit(BackendEvent::ActionError {
+                        scope: "diagnostics".to_string(),
+                        message: format!("打开日志目录失败: {err}"),
+                    });
+                }
+            }
+            FrontendCommand::OpenFdaSettings => {
+                if let Err(err) = open_fda_settings() {
+                    emit(BackendEvent::ActionError {
+                        scope: "global".to_string(),
+                        message: format!("打开系统设置失败: {err}"),
+                    });
+                }
+            }
+            FrontendCommand::PickFolder { .. } | FrontendCommand::ExportDiagnostics => {
+                // 由主事件循环线程原生弹窗直接处理
+            }
+        }
+    }
+}
+
+fn build_analyze_view(
+    report: &AnalysisReport,
+    node_id: usize,
+    guard: &PathGuard,
+) -> AnalyzeViewData {
+    let safe_id = if node_id < report.nodes.len() {
+        node_id
+    } else {
+        0
+    };
+    let current = &report.nodes[safe_id];
+
+    let mut breadcrumbs = Vec::new();
+    let mut cursor = Some(safe_id);
+    while let Some(id) = cursor {
+        let node = &report.nodes[id];
+        breadcrumbs.push(BreadcrumbItem {
+            id: node.id,
+            name: node.name.clone(),
+        });
+        cursor = node.parent;
+    }
+    breadcrumbs.reverse();
+
+    let denom = current.total_physical_bytes.max(1) as f64;
+    let children_nodes = report.children_of(safe_id);
+    let total_children_count = children_nodes.len();
+    let children: Vec<DirChildItem> = children_nodes
+        .into_iter()
+        .take(MAX_CHILDREN_PER_VIEW)
+        .map(|child| {
+            let child_path = report.node_path(child.id);
+            let is_protected = guard.validate_path_rules(&child_path).is_err();
+            DirChildItem {
+                id: child.id,
+                name: child.name.clone(),
+                path: child_path.display().to_string(),
+                physical_bytes: child.total_physical_bytes,
+                logical_bytes: child.total_logical_bytes,
+                file_count: child.total_file_count,
+                dir_count: child.total_dir_count,
+                share_percent: (child.total_physical_bytes as f64 / denom) * 100.0,
+                is_protected,
+            }
+        })
+        .collect();
+
+    AnalyzeViewData {
+        root_path: report.root_path.display().to_string(),
+        current_node_id: safe_id,
+        current_path: report.node_path(safe_id).display().to_string(),
+        current_physical_bytes: current.total_physical_bytes,
+        current_logical_bytes: current.total_logical_bytes,
+        current_file_count: current.total_file_count,
+        current_dir_count: current.total_dir_count,
+        breadcrumbs,
+        children,
+        total_children_count,
+        top_files: report.top_files.clone(),
+        total_physical_bytes: report.total_physical_bytes,
+        total_logical_bytes: report.total_logical_bytes,
+        total_files: report.total_files,
+        total_dirs: report.total_dirs,
+        hardlink_dedup_count: report.hardlink_dedup_count,
+        cloud_placeholder_count: report.cloud_placeholder_count,
+        skipped_symlinks: report.skipped_symlinks,
+        access_denied_count: report.access_denied_count,
+        access_denied_samples: report
+            .access_denied_samples
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect(),
+        cancelled: report.cancelled,
+        duration_ms: report.duration_ms,
+    }
+}
+
+fn detect_default_code_dir(home: &Path) -> PathBuf {
+    for name in ["Developer", "Projects", "Code", "workspace", "src"] {
+        let candidate = home.join(name);
+        if candidate.is_dir() {
+            return candidate;
+        }
+    }
+    home.to_path_buf()
+}
+
+fn reveal_in_file_manager(path: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open").arg("-R").arg(path).spawn()?;
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("explorer.exe")
+            .arg(format!("/select,{}", path.display()))
+            .spawn()?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let parent = path.parent().unwrap_or(path);
+        Command::new("xdg-open").arg(parent).spawn()?;
+        Ok(())
+    }
+}
+
+fn open_directory(path: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open").arg(path).spawn()?;
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("explorer.exe").arg(path).spawn()?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        Command::new("xdg-open").arg(path).spawn()?;
+        Ok(())
+    }
+}
+
+fn open_fda_settings() -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(mintdisk_platform_mac::FULL_DISK_ACCESS_SETTINGS_URL)
+            .spawn()?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn default_platform_trash() -> impl PlatformTrash {
+    mintdisk_platform_mac::MacTrash
+}
+
+#[cfg(target_os = "windows")]
+fn default_platform_trash() -> impl PlatformTrash {
+    mintdisk_platform_win::WinTrash
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn default_platform_trash() -> impl PlatformTrash {
+    struct UnsupportedTrash;
+    impl PlatformTrash for UnsupportedTrash {
+        fn move_to_trash(&self, _path: &Path) -> Result<(), mintdisk_core::TrashError> {
+            Err(mintdisk_core::TrashError::UnsupportedRecycleBin(
+                "当前平台尚未实现回收站适配".to_string(),
+            ))
+        }
+    }
+    UnsupportedTrash
+}

@@ -7,11 +7,16 @@ license-file.workspace = true
 repository.workspace = true
 
 [dependencies]
+dirs.workspace = true
 mintdisk-analyzer = { path = "../../crates/mintdisk-analyzer" }
 mintdisk-cleaner = { path = "../../crates/mintdisk-cleaner" }
 mintdisk-core = { path = "../../crates/mintdisk-core" }
 mintdisk-safety = { path = "../../crates/mintdisk-safety" }
+rfd.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+tao.workspace = true
+wry.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 mintdisk-platform-mac = { path = "../../crates/mintdisk-platform-mac" }

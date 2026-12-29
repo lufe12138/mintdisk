@@ -183,9 +183,7 @@ fn scan_dir_for_installers(
             size_bytes: info.physical_bytes,
             module: CleanModule::Installer,
             risk: RiskLevel::Review,
-            reason: format!(
-                "旧安装包（.{ext_lower}）· 存放已 {age_days} 天，默认不勾选，移入回收站/废纸篓可还原"
-            ),
+            reason: format!("旧安装包（.{ext_lower}）· 存放已 {age_days} 天，默认不勾选"),
             default_selected: false,
         });
     }
