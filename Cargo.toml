@@ -3,6 +3,8 @@ resolver = "3"
 members = [
     "crates/mintdisk-core",
     "crates/mintdisk-safety",
+    "crates/mintdisk-analyzer",
+    "crates/mintdisk-cleaner",
     "crates/mintdisk-platform-mac",
     "crates/mintdisk-platform-win",
     "apps/mintdisk",

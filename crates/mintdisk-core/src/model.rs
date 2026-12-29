@@ -78,6 +78,8 @@ pub struct PhysicalSizeInfo {
     pub is_symlink_or_reparse: bool,
     pub device_id: Option<u64>,
     pub inode: Option<u64>,
+    /// 硬链接数量（用于高效去重：仅当 `link_count > 1` 时参与全局 inode 去重集合）。
+    pub link_count: u64,
 }
 
 /// 移入系统废纸篓 / 回收站失败的明确错误分类。

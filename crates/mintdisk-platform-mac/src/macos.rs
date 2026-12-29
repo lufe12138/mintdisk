@@ -67,6 +67,7 @@ pub fn inspect_file_metadata(path: &Path) -> io::Result<PhysicalSizeInfo> {
         is_symlink_or_reparse: is_symlink,
         device_id: Some(meta.dev()),
         inode: Some(meta.ino()),
+        link_count: meta.nlink(),
     })
 }
 
