@@ -1,0 +1,14 @@
+[package]
+name = "mintdisk-platform-win"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+mintdisk-core = { path = "../mintdisk-core" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows.workspace = true
+windows-core.workspace = true

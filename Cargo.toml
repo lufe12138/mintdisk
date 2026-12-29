@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/mintdisk-core",
+    "crates/mintdisk-safety",
+    "crates/mintdisk-platform-mac",
+    "crates/mintdisk-platform-win",
+    "apps/mintdisk",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+authors = ["MintDisk Contributors (lufe12138)"]
+license-file = "LICENSE"
+repository = "https://github.com/lufe12138/mintdisk"
+
+[workspace.dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+dirs = "6"
+libc = "0.2"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSError",
+    "NSFileManager",
+    "NSString",
+    "NSURL",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+] }
+windows-core = "0.62"

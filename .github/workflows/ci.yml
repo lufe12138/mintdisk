@@ -1,0 +1,65 @@
+name: CI & Windows Test Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-macos:
+    name: macOS Test & Clippy
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+
+      - name: Run Clippy (strict)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  verify-and-build-windows:
+    name: Windows Test, Clippy & Artifact
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace tests (Windows native)
+        run: cargo test --workspace --locked
+
+      - name: Run Clippy (strict)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build Windows release binary
+        run: cargo build --release --locked -p mintdisk
+
+      - name: Upload Windows test binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mintdisk-windows-x86_64
+          path: target/release/mintdisk.exe
+          if-no-files-found: error
+          retention-days: 14

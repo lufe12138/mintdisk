@@ -1,0 +1,15 @@
+[package]
+name = "mintdisk-safety"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+dirs.workspace = true
+mintdisk-core = { path = "../mintdisk-core" }
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,17 @@
+[package]
+name = "mintdisk"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+mintdisk-core = { path = "../../crates/mintdisk-core" }
+mintdisk-safety = { path = "../../crates/mintdisk-safety" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mintdisk-platform-mac = { path = "../../crates/mintdisk-platform-mac" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+mintdisk-platform-win = { path = "../../crates/mintdisk-platform-win" }
