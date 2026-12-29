@@ -1,23 +1,23 @@
 :root {
   color-scheme: light;
   --bg-canvas: #ffffff;
-  --bg-sidebar: #f3f7f5;
+  --bg-sidebar: #f3f7fb;
   --bg-surface: #ffffff;
-  --bg-subtle: #f2f6f4;
-  --bg-hover: #e7efeb;
-  --border-hairline: rgba(15, 23, 20, 0.08);
-  --border-strong: rgba(15, 23, 20, 0.16);
+  --bg-subtle: #f1f6fb;
+  --bg-hover: #e5eff9;
+  --border-hairline: rgba(15, 23, 42, 0.08);
+  --border-strong: rgba(15, 23, 42, 0.16);
 
-  --text-primary: #111916;
-  --text-secondary: #43524b;
-  --text-muted: #53635b;
+  --text-primary: #0f172a;
+  --text-secondary: #415166;
+  --text-muted: #526378;
 
-  --accent: #10b981;
-  --accent-btn: #047857;
-  --accent-btn-hover: #065f46;
+  --accent: #0ea5e9;
+  --accent-btn: #0369a1;
+  --accent-btn-hover: #075985;
   --accent-btn-ink: #ffffff;
-  --accent-soft: rgba(16, 185, 129, 0.12);
-  --accent-ink: #046c4e;
+  --accent-soft: rgba(14, 165, 233, 0.12);
+  --accent-ink: #0369a1;
 
   --warn: #92400e;
   --warn-soft: rgba(217, 119, 6, 0.12);
@@ -25,8 +25,8 @@
   --danger-hover: #991b1b;
   --danger-soft: rgba(185, 28, 28, 0.09);
 
-  --shadow-bar: 0 -8px 28px rgba(15, 23, 20, 0.08);
-  --shadow-modal: 0 24px 64px rgba(15, 23, 20, 0.22);
+  --shadow-bar: 0 -8px 28px rgba(15, 23, 42, 0.08);
+  --shadow-modal: 0 24px 64px rgba(15, 23, 42, 0.22);
 
   --radius-sm: 8px;
   --radius-md: 12px;
@@ -35,24 +35,24 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg-canvas: #101614;
-  --bg-sidebar: #141c19;
-  --bg-surface: #141c19;
-  --bg-subtle: #1c2622;
-  --bg-hover: #24312b;
-  --border-hairline: rgba(236, 253, 245, 0.09);
-  --border-strong: rgba(236, 253, 245, 0.18);
+  --bg-canvas: #0e141b;
+  --bg-sidebar: #121a24;
+  --bg-surface: #121a24;
+  --bg-subtle: #192432;
+  --bg-hover: #213042;
+  --border-hairline: rgba(226, 238, 250, 0.09);
+  --border-strong: rgba(226, 238, 250, 0.18);
 
-  --text-primary: #edf6f1;
-  --text-secondary: #adc0b6;
-  --text-muted: #93a79d;
+  --text-primary: #eef6fc;
+  --text-secondary: #a8bdd0;
+  --text-muted: #8fa6bc;
 
-  --accent: #10b981;
-  --accent-btn: #10b981;
-  --accent-btn-hover: #34d399;
-  --accent-btn-ink: #032217;
-  --accent-soft: rgba(16, 185, 129, 0.16);
-  --accent-ink: #6ee7b7;
+  --accent: #38bdf8;
+  --accent-btn: #38bdf8;
+  --accent-btn-hover: #7dd3fc;
+  --accent-btn-ink: #041d2e;
+  --accent-soft: rgba(56, 189, 248, 0.16);
+  --accent-ink: #7dd3fc;
 
   --warn: #fbbf24;
   --warn-soft: rgba(245, 158, 11, 0.16);
@@ -125,6 +125,13 @@ body {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+}
+
+.brand-logo {
+  display: block;
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
 }
 
 .brand-text {

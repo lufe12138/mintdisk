@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo/mintdisk-icon-1024.png" width="88" height="88" alt="MintDisk Logo" />
+</p>
+
 # MintDisk
 
 > 极速、安全、零后台常驻的 Rust 跨平台磁盘空间分析与系统清理工具（macOS + Windows）

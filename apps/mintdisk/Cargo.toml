@@ -12,6 +12,7 @@ mintdisk-analyzer = { path = "../../crates/mintdisk-analyzer" }
 mintdisk-cleaner = { path = "../../crates/mintdisk-cleaner" }
 mintdisk-core = { path = "../../crates/mintdisk-core" }
 mintdisk-safety = { path = "../../crates/mintdisk-safety" }
+png.workspace = true
 rfd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -23,3 +24,6 @@ mintdisk-platform-mac = { path = "../../crates/mintdisk-platform-mac" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 mintdisk-platform-win = { path = "../../crates/mintdisk-platform-win" }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true

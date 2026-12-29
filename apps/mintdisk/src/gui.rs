@@ -3,11 +3,12 @@ use crate::cli::APP_VERSION;
 use mintdisk_core::{AppConfig, AppLogger, AppPaths, build_diagnostic_report};
 use std::borrow::Cow;
 use std::fs;
+use std::io::Cursor;
 use std::process::ExitCode;
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
-use tao::window::WindowBuilder;
+use tao::window::{Icon, WindowBuilder};
 use wry::WebViewBuilder;
 use wry::http::header::CONTENT_TYPE;
 use wry::http::{Request, Response, StatusCode};
@@ -15,6 +16,8 @@ use wry::http::{Request, Response, StatusCode};
 const INDEX_HTML: &[u8] = include_bytes!("../ui/index.html");
 const STYLES_CSS: &[u8] = include_bytes!("../ui/styles.css");
 const APP_JS: &[u8] = include_bytes!("../ui/app.js");
+const UI_LOGO_PNG: &[u8] = include_bytes!("../ui/logo.png");
+const WINDOW_ICON_PNG: &[u8] = include_bytes!("../../../assets/logo/mintdisk-icon-64.png");
 
 enum UserEvent {
     IpcRaw(String),
@@ -31,8 +34,10 @@ pub fn run_gui(paths: AppPaths, logger: AppLogger, config: AppConfig) -> ExitCod
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
+    let window_icon = load_embedded_window_icon();
     let window = match WindowBuilder::new()
-        .with_title("MintDisk — 薄荷清盘")
+        .with_title("MintDisk")
+        .with_window_icon(window_icon)
         .with_inner_size(LogicalSize::new(1120.0, 760.0))
         .with_min_inner_size(LogicalSize::new(900.0, 600.0))
         .build(&event_loop)
@@ -158,6 +163,7 @@ fn serve_embedded_asset(req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
             "application/javascript; charset=utf-8",
             StatusCode::OK,
         ),
+        "/logo.png" => (UI_LOGO_PNG, "image/png", StatusCode::OK),
         _ => (b"Not Found", "text/plain; charset=utf-8", StatusCode::NOT_FOUND),
     };
 
@@ -166,6 +172,29 @@ fn serve_embedded_asset(req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
         .header(CONTENT_TYPE, content_type)
         .body(Cow::Borrowed(body))
         .unwrap_or_else(|_| Response::new(Cow::Borrowed(b"Internal Error")))
+}
+
+fn load_embedded_window_icon() -> Option<Icon> {
+    let mut decoder = png::Decoder::new(Cursor::new(WINDOW_ICON_PNG));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
+    let mut reader = decoder.read_info().ok()?;
+    let buf_size = reader.output_buffer_size()?;
+    let mut buf = vec![0u8; buf_size];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let bytes = &buf[..info.buffer_size()];
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => bytes.to_vec(),
+        png::ColorType::Rgb => {
+            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+            let (chunks, _) = bytes.as_chunks::<3>();
+            for chunk in chunks {
+                out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
+            }
+            out
+        }
+        _ => return None,
+    };
+    Icon::from_rgba(rgba, info.width, info.height).ok()
 }
 
 fn push_event_to_webview(webview: &wry::WebView, event: &BackendEvent, logger: &AppLogger) {
