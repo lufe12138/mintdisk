@@ -43,6 +43,8 @@
     expandedAppIds: new Set(),
     appInspects: new Map(), // appId -> AppInspectReport
     loadingAppIds: new Set(),
+    statusSnapshot: null,
+    statusProcSort: "mem", // "mem" | "cpu"
     diagnosticsReport: "",
     appLogs: [],
     opLogs: [],
@@ -58,6 +60,7 @@
       purge: null,
       clean: null,
       uninstall: null,
+      status: null,
       whitelist: null,
       diagnostics: null,
     },
@@ -223,8 +226,13 @@
 
   function switchTab(tab) {
     if (state.activeTab === tab) return;
+    const prevTab = state.activeTab;
     if (state.scanningScope && state.scanningScope !== tab) {
       postCommand({ type: "cancel_scan" });
+    }
+    // 严格遵守零后台常驻原则：切离「系统状态」页立即停止采样线程
+    if (prevTab === "status" && tab !== "status") {
+      postCommand({ type: "stop_monitor" });
     }
     state.activeTab = tab;
     document.documentElement.setAttribute("data-tab", tab);
@@ -242,6 +250,9 @@
       postCommand({ type: "load_diagnostics" });
     } else if (tab === "uninstall" && !state.appsLoaded && !state.scanningScope) {
       triggerListApps();
+    } else if (tab === "status") {
+      renderStatusPanel();
+      postCommand({ type: "start_monitor" });
     } else if (tab === "analyze" && state.analyzeView && state.analyzeSubView === "treemap") {
       requestAnimationFrame(() => layoutTreemapInStage());
     }
@@ -1531,7 +1542,267 @@
   }
 
   // =========================================================================
-  // 5 & 6. 白名单与诊断设置
+  // 5. 系统状态（按需 Bento 仪表看板 + 实时活跃进程表，切页即停）
+  // =========================================================================
+  function formatUptimeZh(secs) {
+    const total = Math.max(0, Math.floor(Number(secs) || 0));
+    const days = Math.floor(total / 86400);
+    const hours = Math.floor((total % 86400) / 3600);
+    const mins = Math.floor((total % 3600) / 60);
+    if (days > 0) return `已运行 ${days} 天 ${hours} 小时`;
+    if (hours > 0) return `已运行 ${hours} 小时 ${mins} 分钟`;
+    return `已运行 ${mins} 分钟`;
+  }
+
+  function formatSpeed(bytesPerSec) {
+    return `${formatBytes(bytesPerSec)}/s`;
+  }
+
+  function buildNetSparkSvg(historyKib) {
+    const raw = Array.isArray(historyKib) && historyKib.length > 0 ? historyKib : [0, 0];
+    const pts = raw.length === 1 ? [raw[0], raw[0]] : raw;
+    const maxVal = Math.max(16, ...pts);
+    const w = 260;
+    const h = 36;
+    const stepX = w / Math.max(1, pts.length - 1);
+
+    const coords = pts.map((v, idx) => {
+      const x = (idx * stepX).toFixed(1);
+      const norm = Math.max(0, Math.min(1, v / maxVal));
+      const y = (h - 4 - norm * (h - 9)).toFixed(1);
+      return `${x},${y}`;
+    });
+    const linePoints = coords.join(" ");
+    const areaPoints = `0,${h} ${linePoints} ${w},${h}`;
+
+    return `
+      <svg class="net-spark-svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="netSparkGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.28" />
+            <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.02" />
+          </linearGradient>
+        </defs>
+        <polygon points="${areaPoints}" fill="url(#netSparkGrad)" />
+        <polyline points="${linePoints}" fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>`;
+  }
+
+  function renderStatusPanel() {
+    const container = document.getElementById("status-content");
+    if (!container) return;
+
+    const snap = state.statusSnapshot;
+    if (!snap) {
+      container.innerHTML = `
+        <div class="hero-stage" style="padding:48px 24px;">
+          <div class="glacier-orb glacier-orb-sm">
+            <div class="glacier-orb-glow"></div>
+            ${buildGlacierDialSvg(72, 126, 4, true)}
+            <div class="glacier-orb-center">
+              <img class="glacier-orb-logo" src="./logo.png" width="66" height="66" alt="" />
+            </div>
+          </div>
+          <div class="hero-copy">
+            <h2 class="hero-title" style="font-size:20px;">正在采集本机实时健康指标…</h2>
+            <p class="hero-sub">仅在停留本页时按 1.5 秒间隔低开销采样，切离本页或关闭窗口立即停止。</p>
+          </div>
+        </div>`;
+      return;
+    }
+
+    const hw = snap.hardware || {};
+    const healthWarn = snap.health_score < 65;
+
+    // CPU 20 柱分段均衡器（温和自适应量程，使常规 15%-40% 负载也有清晰起伏感）
+    const cpuHist = (snap.cpu_history || []).slice(-20);
+    const padCount = Math.max(0, 20 - cpuHist.length);
+    const eqScaleMax = Math.max(50, ...cpuHist);
+    const eqBarsHtml = Array.from({ length: padCount }, () => '<div class="eq-bar low" style="height:14%"></div>')
+      .concat(
+        cpuHist.map((val) => {
+          const hPct = Math.max(14, Math.min(100, Math.round((val / eqScaleMax) * 100)));
+          const cls = val >= 80 ? "high" : val < 3 ? "low" : "";
+          return `<div class="eq-bar ${cls}" style="height:${hPct}%"></div>`;
+        }),
+      )
+      .join("");
+
+    const cpuChip =
+      snap.load_avg_1m !== null && snap.load_avg_1m !== undefined
+        ? `负载 ${snap.load_avg_1m.toFixed(2)}`
+        : `${hw.cpu_cores || 1} 线程`;
+
+    const memPct = Math.max(0, Math.min(100, Number(snap.memory_percent) || 0));
+    const memWarn = memPct >= 82;
+    const swapNote =
+      snap.swap_used_bytes > 0 ? ` · 交换 ${formatBytes(snap.swap_used_bytes)}` : " · 零交换压力";
+
+    // 本地磁盘卡片：展示主盘可用空间 + 最多 3 个卷的紧凑计量条
+    const volumes = snap.volumes || [];
+    const primaryVol = volumes.find((v) => v.is_system) || volumes[0] || null;
+    const diskPrimaryAvail = primaryVol ? formatBytes(primaryVol.available_bytes) : "—";
+    const diskChip = primaryVol ? `共 ${formatBytes(primaryVol.total_bytes)}` : "本地磁盘";
+    const diskRowsHtml = volumes
+      .slice(0, 3)
+      .map((v) => {
+        const pct = v.total_bytes > 0 ? Math.min(100, Math.round((v.used_bytes / v.total_bytes) * 100)) : 0;
+        const warn = pct >= 88;
+        return `
+          <div class="disk-mini-row">
+            <div class="disk-mini-meta num">
+              <span>${escapeHtml(v.name)}</span>
+              <span>已用 ${formatBytes(v.used_bytes)} / ${formatBytes(v.total_bytes)} (${pct}%)</span>
+            </div>
+            <div class="meter-bar-lg" style="height:6px;">
+              <div class="meter-bar-lg-fill ${warn ? "warn" : ""}" style="width:${pct}%"></div>
+            </div>
+          </div>`;
+      })
+      .join("");
+
+    const procs = (snap.top_processes || []).slice().sort((a, b) => {
+      if (state.statusProcSort === "cpu") {
+        return (Number(b.cpu_percent) || 0) - (Number(a.cpu_percent) || 0);
+      }
+      return (Number(b.memory_bytes) || 0) - (Number(a.memory_bytes) || 0);
+    });
+    const maxProcMem = Math.max(1, ...procs.map((p) => Number(p.memory_bytes) || 0));
+
+    const procRowsHtml = procs
+      .slice(0, 12)
+      .map((p) => {
+        const av = appAvatarMeta(p.name);
+        const memRatio = Math.min(100, Math.round(((Number(p.memory_bytes) || 0) / maxProcMem) * 100));
+        const cpuVal = Number(p.cpu_percent) || 0;
+        const cpuRatio = Math.min(100, Math.round(cpuVal));
+        const cpuWarn = cpuVal >= 40;
+        return `
+          <div class="proc-row">
+            <div class="proc-name-cell">
+              <span class="proc-badge" style="background-color:${av.colorVar};">${escapeHtml(av.initial)}</span>
+              <span class="proc-name-text" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
+            </div>
+            <div class="proc-metric-cell num">
+              <div class="proc-micro-track"><div class="proc-micro-fill" style="width:${memRatio}%"></div></div>
+              <span>${formatBytes(p.memory_bytes)}</span>
+            </div>
+            <div class="proc-metric-cell num">
+              <div class="proc-micro-track"><div class="proc-micro-fill ${cpuWarn ? "warn" : ""}" style="width:${cpuRatio}%"></div></div>
+              <span>${cpuVal.toFixed(1)}%</span>
+            </div>
+            <span class="proc-pid-cell mono">${p.pid}</span>
+          </div>`;
+      })
+      .join("");
+
+    const cpuModelShort = String(hw.cpu_model || "").replace(/\s+/g, " ").trim();
+
+    container.innerHTML = `
+      <div class="status-bento-shell">
+        <div class="status-bento-row-1">
+          <article class="bento-card">
+            <div class="bento-head">
+              <span class="bento-label">系统健康</span>
+              <span class="bento-chip num">${escapeHtml(formatUptimeZh(hw.uptime_secs))}</span>
+            </div>
+            <div class="bento-health-body">
+              <div class="bento-health-left">
+                <div class="bento-kpi-line">
+                  <span class="bento-kpi bento-kpi-hero num">${snap.health_score}</span>
+                  <span class="bento-kpi-status ${healthWarn ? "warn" : ""}">${escapeHtml(snap.health_label)}</span>
+                </div>
+                <span class="bento-sub">${escapeHtml(snap.health_note)}</span>
+                <div class="bento-hw-chips">
+                  ${cpuModelShort ? `<span class="bento-chip" title="${escapeHtml(cpuModelShort)}">${escapeHtml(cpuModelShort)}</span>` : ""}
+                  <span class="bento-chip num">${hw.cpu_cores || 1} 核</span>
+                  <span class="bento-chip num">${formatBytes(hw.total_memory_bytes || snap.memory_total_bytes)}</span>
+                  <span class="bento-chip">${escapeHtml(hw.os_display || state.os)}</span>
+                </div>
+              </div>
+              <div class="bento-dial-wrap">
+                ${buildGlacierDialSvg(snap.health_score, 82, 5, true)}
+                <div class="bento-dial-center num">${snap.health_score}%</div>
+              </div>
+            </div>
+          </article>
+
+          <article class="bento-card">
+            <div class="bento-head">
+              <span class="bento-label">处理器 CPU</span>
+              <span class="bento-chip num">${escapeHtml(cpuChip)}</span>
+            </div>
+            <div class="bento-kpi-line">
+              <span class="bento-kpi num">${Number(snap.cpu_percent || 0).toFixed(1)}<span class="bento-kpi-unit">%</span></span>
+            </div>
+            <div class="eq-chart" aria-hidden="true">${eqBarsHtml}</div>
+            <span class="bento-sub num">用户 ${Number(snap.cpu_user_percent || 0).toFixed(1)}% · 系统 ${Number(snap.cpu_sys_percent || 0).toFixed(1)}%</span>
+          </article>
+
+          <article class="bento-card">
+            <div class="bento-head">
+              <span class="bento-label">物理内存</span>
+              <span class="bento-chip num">共 ${formatBytes(snap.memory_total_bytes)}</span>
+            </div>
+            <div class="bento-kpi-line">
+              <span class="bento-kpi num">${memPct.toFixed(1)}<span class="bento-kpi-unit">%</span></span>
+            </div>
+            <div class="meter-bar-lg">
+              <div class="meter-bar-lg-fill ${memWarn ? "warn" : ""}" style="width:${memPct.toFixed(1)}%"></div>
+            </div>
+            <span class="bento-sub num">已用 ${formatBytes(snap.memory_used_bytes)}${escapeHtml(swapNote)}</span>
+          </article>
+        </div>
+
+        <div class="status-bento-row-2">
+          <article class="bento-card">
+            <div class="bento-head">
+              <span class="bento-label">本地磁盘</span>
+              <span class="bento-chip num">${escapeHtml(diskChip)}</span>
+            </div>
+            <div class="bento-kpi-line">
+              <span class="bento-kpi num">余 ${escapeHtml(diskPrimaryAvail)}</span>
+            </div>
+            <div class="disk-mini-list">${diskRowsHtml || '<span class="bento-sub">暂无已挂载磁盘卷信息</span>'}</div>
+          </article>
+
+          <article class="bento-card">
+            <div class="bento-head">
+              <span class="bento-label">实时网络</span>
+              <span class="bento-chip">${escapeHtml(snap.net_interface || "网络")}</span>
+            </div>
+            <div class="bento-kpi-line">
+              <span class="bento-kpi num">↓ ${escapeHtml(formatSpeed(snap.net_rx_bytes_per_sec))}</span>
+            </div>
+            ${buildNetSparkSvg(snap.net_history_kib)}
+            <span class="bento-sub num">上传 ↑ ${escapeHtml(formatSpeed(snap.net_tx_bytes_per_sec))} · 采样耗时 ${snap.sample_duration_ms} ms</span>
+          </article>
+        </div>
+      </div>
+
+      <section class="proc-card" aria-label="活跃进程排行">
+        <div class="proc-card-head">
+          <div class="proc-head-left">
+            <h2 class="proc-title num">活跃进程（共 ${snap.process_count} 个）</h2>
+            <span class="proc-live-note">按需 1.5 秒增量刷新 · 切页即停、关窗 0 MB</span>
+          </div>
+          <div class="seg-switch" role="tablist" aria-label="进程排序">
+            <button class="seg-switch-btn ${state.statusProcSort === "mem" ? "active" : ""}" type="button" data-status-sort="mem">按内存</button>
+            <button class="seg-switch-btn ${state.statusProcSort === "cpu" ? "active" : ""}" type="button" data-status-sort="cpu">按 CPU</button>
+          </div>
+        </div>
+        <div class="proc-table-head">
+          <span>进程名称</span>
+          <span>内存占用</span>
+          <span>CPU 占比</span>
+          <span>PID</span>
+        </div>
+        <div>${procRowsHtml}</div>
+      </section>`;
+  }
+
+  // =========================================================================
+  // 6 & 7. 白名单与诊断设置
   // =========================================================================
   function renderWhitelistPanel() {
     const entries = (state.config.whitelist && state.config.whitelist.entries) || [];
@@ -2032,6 +2303,13 @@
         }
         break;
       }
+      case "monitor_snapshot": {
+        state.statusSnapshot = evt.snapshot;
+        if (state.activeTab === "status") {
+          renderStatusPanel();
+        }
+        break;
+      }
       case "scan_cancelled": {
         const prev = state.scanningScope;
         state.scanningScope = null;
@@ -2438,6 +2716,11 @@
         if (btn.dataset.uninstallSort) {
           state.uninstallSort = btn.dataset.uninstallSort;
           renderUninstallPanel();
+          return;
+        }
+        if (btn.dataset.statusSort) {
+          state.statusProcSort = btn.dataset.statusSort;
+          renderStatusPanel();
           return;
         }
         if (btn.dataset.launchNativeUninstall) {

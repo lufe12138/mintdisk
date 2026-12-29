@@ -1,5 +1,7 @@
 use mintdisk_core::{
-    DiskVolumeInfo, PhysicalSizeInfo, PlatformAppRecord, PlatformTrash, TrashError,
+    DiskVolumeInfo, PhysicalSizeInfo, PlatformAppRecord, PlatformTrash, RawCpuTicks,
+    RawMemorySample, RawNetSample, RawProcessSample, RawSystemSample, SystemHardwareInfo,
+    TrashError,
 };
 use objc2::runtime::AnyObject;
 use objc2_foundation::{
@@ -160,8 +162,16 @@ pub fn list_local_volumes() -> Vec<DiskVolumeInfo> {
             if !seen_devs.insert(meta.dev()) {
                 continue;
             }
+            let vol_name = entry.file_name().to_string_lossy().into_owned();
+            if matches!(vol_name.as_str(), "Recovery" | "Preboot" | "VM" | "Update") {
+                continue;
+            }
+            // 跳过只读挂载的 .dmg 镜像，仅列出真实可写本地/外接存储卷
+            if is_readonly_mount(&path) {
+                continue;
+            }
             if let Some(mut vol) = query_disk_volume(&path)
-                && vol.total_bytes > 0
+                && vol.total_bytes >= 1024 * 1024 * 1024
             {
                 vol.is_system = false;
                 vol.mount_point = path;
@@ -171,6 +181,20 @@ pub fn list_local_volumes() -> Vec<DiskVolumeInfo> {
     }
 
     volumes
+}
+
+fn is_readonly_mount(path: &Path) -> bool {
+    let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut stat = MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: c_path 为合法 NUL 结尾路径，stat 为有效未初始化结构体。
+    if unsafe { libc::statvfs(c_path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    // SAFETY: 返回 0 表示 stat 已完整初始化。
+    let stat = unsafe { stat.assume_init() };
+    (stat.f_flag & u64::from(libc::ST_RDONLY as u32)) != 0
 }
 
 fn detect_mac_root_volume_name() -> String {
@@ -367,6 +391,383 @@ fn extract_publisher_from_bundle_id(bundle_id: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// 采集 macOS 当前瞬时系统健康原始快照（基于 Mach / sysctl / libproc / getifaddrs，严格只读且零常驻）。
+pub fn sample_raw_system_state() -> RawSystemSample {
+    let total_mem = sysctl_u64("hw.memsize").unwrap_or(0);
+    let cpu_cores = sysctl_u64("hw.ncpu").unwrap_or(1) as u32;
+    let cpu_model = sysctl_string("machdep.cpu.brand_string")
+        .or_else(|| sysctl_string("hw.model"))
+        .unwrap_or_else(|| "Apple Silicon".to_string());
+    let os_ver = sysctl_string("kern.osproductversion").unwrap_or_default();
+    let os_display = if os_ver.is_empty() {
+        "macOS".to_string()
+    } else {
+        format!("macOS {os_ver}")
+    };
+    let uptime_secs = query_mac_uptime_secs();
+
+    let hardware = SystemHardwareInfo {
+        cpu_model,
+        cpu_cores,
+        os_display,
+        arch: std::env::consts::ARCH.to_string(),
+        total_memory_bytes: total_mem,
+        uptime_secs,
+    };
+
+    let cpu_ticks = query_mac_cpu_ticks();
+    let load_avg_1m = query_mac_load_avg();
+    let memory = query_mac_memory(total_mem);
+    let volumes = list_local_volumes();
+    let network = query_mac_network();
+    let processes = query_mac_processes();
+
+    RawSystemSample {
+        hardware,
+        cpu_ticks,
+        load_avg_1m,
+        memory,
+        volumes,
+        network,
+        processes,
+    }
+}
+
+fn sysctl_string(name: &str) -> Option<String> {
+    let c_name = CString::new(name).ok()?;
+    let mut len: libc::size_t = 0;
+    // SAFETY: 先查询缓冲区大小，name 为合法 NUL 结尾字符串。
+    if unsafe { libc::sysctlbyname(c_name.as_ptr(), std::ptr::null_mut(), &mut len, std::ptr::null_mut(), 0) } != 0
+        || len == 0
+    {
+        return None;
+    }
+    let mut buf = vec![0u8; len];
+    // SAFETY: buf 长度等于前次 sysctlbyname 返回的长度。
+    if unsafe {
+        libc::sysctlbyname(
+            c_name.as_ptr(),
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    } != 0
+    {
+        return None;
+    }
+    while buf.last() == Some(&0) {
+        buf.pop();
+    }
+    let text = String::from_utf8_lossy(&buf).trim().to_string();
+    if text.is_empty() { None } else { Some(text) }
+}
+
+fn sysctl_u64(name: &str) -> Option<u64> {
+    let c_name = CString::new(name).ok()?;
+    let mut val: u64 = 0;
+    let mut len = std::mem::size_of::<u64>();
+    // SAFETY: val 为 8 字节可写整数。
+    if unsafe {
+        libc::sysctlbyname(
+            c_name.as_ptr(),
+            (&mut val as *mut u64).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    } == 0
+    {
+        if len == 4 {
+            // 部分 sysctl（如 hw.ncpu）返回 32 位整型
+            Some(u64::from(val as u32))
+        } else {
+            Some(val)
+        }
+    } else {
+        None
+    }
+}
+
+fn query_mac_uptime_secs() -> u64 {
+    let Ok(c_name) = CString::new("kern.boottime") else {
+        return 0;
+    };
+    let mut tv = MaybeUninit::<libc::timeval>::uninit();
+    let mut len = std::mem::size_of::<libc::timeval>();
+    // SAFETY: tv 为合法未初始化 libc::timeval 缓冲区。
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c_name.as_ptr(),
+            tv.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return 0;
+    }
+    // SAFETY: sysctlbyname 返回 0 后 tv 已完整初始化。
+    let boot = unsafe { tv.assume_init() };
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    now_secs.saturating_sub(boot.tv_sec.max(0) as u64)
+}
+
+#[repr(C)]
+struct MachTimebaseInfo {
+    numer: u32,
+    denom: u32,
+}
+
+unsafe extern "C" {
+    fn mach_host_self() -> libc::mach_port_t;
+    fn mach_timebase_info(info: *mut MachTimebaseInfo) -> libc::kern_return_t;
+}
+
+fn query_mac_cpu_ticks() -> RawCpuTicks {
+    let mut info = MaybeUninit::<libc::host_cpu_load_info>::uninit();
+    let mut count = (std::mem::size_of::<libc::host_cpu_load_info>()
+        / std::mem::size_of::<libc::integer_t>()) as libc::mach_msg_type_number_t;
+    // SAFETY: Mach host_statistics 读取只读 CPU 时间片计数。
+    let kr = unsafe {
+        libc::host_statistics(
+            mach_host_self(),
+            libc::HOST_CPU_LOAD_INFO,
+            info.as_mut_ptr().cast(),
+            &mut count,
+        )
+    };
+    if kr != libc::KERN_SUCCESS {
+        return RawCpuTicks::default();
+    }
+    // SAFETY: KERN_SUCCESS 表示结构体已完全填充。
+    let info = unsafe { info.assume_init() };
+    let user = u64::from(info.cpu_ticks[libc::CPU_STATE_USER as usize])
+        .saturating_add(u64::from(info.cpu_ticks[libc::CPU_STATE_NICE as usize]));
+    let system = u64::from(info.cpu_ticks[libc::CPU_STATE_SYSTEM as usize]);
+    let idle = u64::from(info.cpu_ticks[libc::CPU_STATE_IDLE as usize]);
+    RawCpuTicks { user, system, idle }
+}
+
+fn query_mac_load_avg() -> Option<f64> {
+    let mut loads = [0.0f64; 3];
+    // SAFETY: loads 为长度为 3 的有效 f64 数组。
+    let n = unsafe { libc::getloadavg(loads.as_mut_ptr(), 3) };
+    if n >= 1 && loads[0].is_finite() {
+        Some(loads[0])
+    } else {
+        None
+    }
+}
+
+fn query_mac_memory(total_bytes: u64) -> RawMemorySample {
+    let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as u64;
+    let mut vm = MaybeUninit::<libc::vm_statistics64>::uninit();
+    let mut count = (std::mem::size_of::<libc::vm_statistics64>()
+        / std::mem::size_of::<libc::integer_t>()) as libc::mach_msg_type_number_t;
+    // SAFETY: Mach host_statistics64 读取虚拟内存统计。
+    let kr = unsafe {
+        libc::host_statistics64(
+            mach_host_self(),
+            libc::HOST_VM_INFO64,
+            vm.as_mut_ptr().cast(),
+            &mut count,
+        )
+    };
+    let used_bytes = if kr == libc::KERN_SUCCESS {
+        // SAFETY: KERN_SUCCESS 表示 vm 已完整填充。
+        let vm = unsafe { vm.assume_init() };
+        // 与活动监视器主口径一致：内部匿名页(减去可清除页) + 联动页 + 压缩页
+        let app_pages = u64::from(vm.internal_page_count).saturating_sub(u64::from(vm.purgeable_count));
+        let wired_pages = u64::from(vm.wire_count);
+        let compressed_pages = u64::from(vm.compressor_page_count);
+        app_pages
+            .saturating_add(wired_pages)
+            .saturating_add(compressed_pages)
+            .saturating_mul(page_size)
+            .min(total_bytes)
+    } else {
+        0
+    };
+
+    let swap_used_bytes = query_mac_swap_used();
+    RawMemorySample {
+        total_bytes,
+        used_bytes,
+        swap_used_bytes,
+    }
+}
+
+fn query_mac_swap_used() -> u64 {
+    let Ok(c_name) = CString::new("vm.swapusage") else {
+        return 0;
+    };
+    let mut swap = MaybeUninit::<libc::xsw_usage>::uninit();
+    let mut len = std::mem::size_of::<libc::xsw_usage>();
+    // SAFETY: swap 为合法未初始化 xsw_usage 缓冲区。
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c_name.as_ptr(),
+            swap.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return 0;
+    }
+    // SAFETY: sysctlbyname 返回 0 后 swap 已初始化。
+    let swap = unsafe { swap.assume_init() };
+    swap.xsu_used
+}
+
+fn query_mac_network() -> RawNetSample {
+    let mut ifaddrs: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: 系统调用分配链表并写入 ifaddrs。
+    if unsafe { libc::getifaddrs(&mut ifaddrs) } != 0 || ifaddrs.is_null() {
+        return RawNetSample::default();
+    }
+
+    let mut rx_bytes = 0u64;
+    let mut tx_bytes = 0u64;
+    let mut best_if = String::new();
+    let mut best_traffic = 0u64;
+
+    let mut cur = ifaddrs;
+    while !cur.is_null() {
+        // SAFETY: 遍历内核返回的有效链表节点。
+        let ifa = unsafe { &*cur };
+        if !ifa.ifa_addr.is_null() && !ifa.ifa_data.is_null() && !ifa.ifa_name.is_null() {
+            let sa_family = i32::from(unsafe { (*ifa.ifa_addr).sa_family });
+            let is_up = (ifa.ifa_flags & (libc::IFF_UP as u32)) != 0;
+            let is_loopback = (ifa.ifa_flags & (libc::IFF_LOOPBACK as u32)) != 0;
+            if sa_family == libc::AF_LINK && is_up && !is_loopback {
+                let name = unsafe { std::ffi::CStr::from_ptr(ifa.ifa_name) }
+                    .to_string_lossy()
+                    .into_owned();
+                if name.starts_with("en") || name.starts_with("bridge") {
+                    let data = unsafe { &*(ifa.ifa_data.cast::<libc::if_data>()) };
+                    let ib = u64::from(data.ifi_ibytes);
+                    let ob = u64::from(data.ifi_obytes);
+                    rx_bytes = rx_bytes.saturating_add(ib);
+                    tx_bytes = tx_bytes.saturating_add(ob);
+                    let sum = ib.saturating_add(ob);
+                    if sum >= best_traffic {
+                        best_traffic = sum;
+                        best_if = if name == "en0" {
+                            "Wi-Fi / en0".to_string()
+                        } else {
+                            name
+                        };
+                    }
+                }
+            }
+        }
+        cur = ifa.ifa_next;
+    }
+
+    // SAFETY: 成对释放 getifaddrs 分配的链表。
+    unsafe { libc::freeifaddrs(ifaddrs) };
+
+    RawNetSample {
+        rx_bytes,
+        tx_bytes,
+        interface_name: if best_if.is_empty() {
+            "网络".to_string()
+        } else {
+            best_if
+        },
+    }
+}
+
+fn query_mac_processes() -> Vec<RawProcessSample> {
+    let mut tb = MachTimebaseInfo { numer: 1, denom: 1 };
+    // SAFETY: 读取当前 CPU 架构 Mach 时间基准（Apple Silicon 必须换算）。
+    unsafe {
+        mach_timebase_info(&mut tb);
+    }
+    let numer = u128::from(tb.numer.max(1));
+    let denom = u128::from(tb.denom.max(1));
+
+    // SAFETY: 先传空指针获取进程数估计。
+    let byte_count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    if byte_count <= 0 {
+        return Vec::new();
+    }
+    let cap = (byte_count as usize) + 64;
+    let mut pids = vec![0i32; cap];
+    let buf_bytes = (pids.len() * std::mem::size_of::<i32>()) as libc::c_int;
+    // SAFETY: pids 缓冲区大小与 buf_bytes 一致。
+    let filled = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), buf_bytes) };
+    if filled <= 0 {
+        return Vec::new();
+    }
+
+    let mut out = Vec::with_capacity(filled as usize);
+    let task_info_size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
+    let mut name_buf = [0u8; 256];
+
+    for &pid in pids.iter().take(filled as usize) {
+        if pid <= 0 {
+            continue;
+        }
+        let mut info = MaybeUninit::<libc::proc_taskinfo>::uninit();
+        // SAFETY: 读取单进程只读内存与累计 CPU 时间片。
+        let res = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTASKINFO,
+                0,
+                info.as_mut_ptr().cast(),
+                task_info_size,
+            )
+        };
+        if res != task_info_size {
+            continue;
+        }
+        // SAFETY: 返回字节数等于 proc_taskinfo 长度，已完全初始化。
+        let info = unsafe { info.assume_init() };
+
+        name_buf.fill(0);
+        // SAFETY: 读取进程短名称至定长缓冲区。
+        let nlen = unsafe {
+            libc::proc_name(
+                pid,
+                name_buf.as_mut_ptr().cast(),
+                name_buf.len() as u32,
+            )
+        };
+        if nlen <= 0 {
+            continue;
+        }
+        let end = name_buf
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(name_buf.len());
+        let name = String::from_utf8_lossy(&name_buf[..end]).trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+
+        let total_mach = u128::from(info.pti_total_user).saturating_add(u128::from(info.pti_total_system));
+        let cpu_time_ns = ((total_mach * numer) / denom) as u64;
+
+        out.push(RawProcessSample {
+            pid: pid as u32,
+            name,
+            memory_bytes: info.pti_resident_size,
+            cpu_time_ns,
+        });
+    }
+
+    out
 }
 
 #[cfg(test)]

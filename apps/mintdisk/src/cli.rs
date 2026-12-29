@@ -1,11 +1,13 @@
 use crate::format::{
     print_analysis_report, print_app_inspect_report, print_apps_report, print_clean_report,
+    print_status_snapshot,
 };
 use mintdisk_analyzer::{AnalyzeOptions, analyze_directory};
 use mintdisk_cleaner::{
     CleanScanReport, InstallerOptions, PurgeOptions, scan_caches, scan_installers, scan_purge,
 };
 use mintdisk_core::{AppConfig, AppPaths, OperationAuditLog, build_diagnostic_report};
+use mintdisk_monitor::sample_once_with_rates;
 use mintdisk_safety::{GuardContext, PathGuard};
 use mintdisk_uninstaller::{inspect_app_residuals, list_installed_apps};
 use std::path::PathBuf;
@@ -29,6 +31,7 @@ pub fn run_cli(args: Vec<String>, paths: &AppPaths, config: &AppConfig) -> ExitC
         Some("purge") => run_purge(iter.collect(), paths, config),
         Some("clean") => run_clean(iter.collect(), paths, config),
         Some("uninstall") => run_uninstall(iter.collect(), paths, config),
+        Some("status") => run_status(iter.collect()),
         Some("diagnostics") => {
             let report = build_diagnostic_report(paths, config, APP_VERSION, 100);
             println!("{report}");
@@ -378,6 +381,32 @@ fn run_uninstall(args: Vec<String>, paths: &AppPaths, config: &AppConfig) -> Exi
     ExitCode::SUCCESS
 }
 
+fn run_status(args: Vec<String>) -> ExitCode {
+    let mut as_json = false;
+    for flag in args {
+        match flag.as_str() {
+            "--json" => as_json = true,
+            other => {
+                eprintln!("未知选项: {other}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    let snapshot = sample_once_with_rates();
+    if as_json {
+        match serde_json::to_string_pretty(&snapshot) {
+            Ok(json) => println!("{json}"),
+            Err(err) => {
+                eprintln!("序列化 JSON 失败: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        print_status_snapshot(&snapshot);
+    }
+    ExitCode::SUCCESS
+}
+
 pub fn resolve_input_dir(input: Option<PathBuf>) -> Result<PathBuf, String> {
     let raw = match input {
         Some(p) => p,
@@ -411,6 +440,8 @@ fn print_help() {
     println!("      只读扫描下载/桌面旧安装包与明确安全的用户级应用缓存");
     println!("  mintdisk uninstall [APP_NAME] [--limit N] [--dry-run] [--json]");
     println!("      只读列出已安装应用或预览指定应用的关联残留项");
+    println!("  mintdisk status [--json]");
+    println!("      按需采样一次本机 CPU / 内存 / 磁盘 / 网络与 Top 进程状态");
     println!("  mintdisk guard-check <PATH>   检验路径是否会被 PathGuard 防误删闸门拦截");
     println!("  mintdisk history [N]          查看最近 N 条操作审计日志（默认 50 条）");
     println!("  mintdisk diagnostics          输出脱敏诊断排障报告");

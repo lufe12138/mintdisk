@@ -1,6 +1,7 @@
 use mintdisk_analyzer::AnalysisReport;
 use mintdisk_cleaner::CleanScanReport;
 use mintdisk_core::RiskLevel;
+use mintdisk_monitor::SystemStatusSnapshot;
 use mintdisk_uninstaller::{AppInspectReport, AppListReport, MatchConfidence};
 
 /// 将字节数格式化为易读单位（B / KiB / MiB / GiB / TiB）。
@@ -197,6 +198,71 @@ pub fn print_app_inspect_report(report: &AppInspectReport) {
             item.path.display()
         );
         println!("     依据: {}", item.reason);
+    }
+}
+
+pub fn print_status_snapshot(snap: &SystemStatusSnapshot) {
+    println!("=== MintDisk 实时系统状态（按需采样 · 零常驻）===");
+    println!(
+        "系统健康: {} / 100（{}）— {}",
+        snap.health_score, snap.health_label, snap.health_note
+    );
+    println!(
+        "硬件信息: {} ({} 核) · {} ({})",
+        snap.hardware.cpu_model, snap.hardware.cpu_cores, snap.hardware.os_display, snap.hardware.arch
+    );
+    println!(
+        "处理器  : {:.1}%（用户 {:.1}% · 系统 {:.1}%）{}",
+        snap.cpu_percent,
+        snap.cpu_user_percent,
+        snap.cpu_sys_percent,
+        snap.load_avg_1m
+            .map(|l| format!(" · 1 分钟负载 {l:.2}"))
+            .unwrap_or_default()
+    );
+    println!(
+        "物理内存: {} / {} ({:.1}%){}",
+        format_bytes(snap.memory_used_bytes),
+        format_bytes(snap.memory_total_bytes),
+        snap.memory_percent,
+        if snap.swap_used_bytes > 0 {
+            format!(" · 交换空间 {}", format_bytes(snap.swap_used_bytes))
+        } else {
+            String::new()
+        }
+    );
+    println!(
+        "实时网络: ↓ {}/s  ↑ {}/s（{}）",
+        format_bytes(snap.net_rx_bytes_per_sec),
+        format_bytes(snap.net_tx_bytes_per_sec),
+        snap.net_interface
+    );
+    for vol in &snap.volumes {
+        let pct = if vol.total_bytes > 0 {
+            (vol.used_bytes as f64 / vol.total_bytes as f64) * 100.0
+        } else {
+            0.0
+        };
+        println!(
+            "磁盘卷  : {} — 已用 {} / {} ({:.0}%，余 {})",
+            vol.name,
+            format_bytes(vol.used_bytes),
+            format_bytes(vol.total_bytes),
+            pct,
+            format_bytes(vol.available_bytes)
+        );
+    }
+    if !snap.top_processes.is_empty() {
+        println!("\n--- Top 活跃进程（共 {} 个进程）---", snap.process_count);
+        for proc in snap.top_processes.iter().take(10) {
+            println!(
+                "  PID {:>6}  {:>10}  {:>5.1}% CPU  {}",
+                proc.pid,
+                format_bytes(proc.memory_bytes),
+                proc.cpu_percent,
+                proc.name
+            );
+        }
     }
 }
 

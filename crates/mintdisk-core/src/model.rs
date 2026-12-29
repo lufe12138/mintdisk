@@ -115,6 +115,63 @@ pub struct PlatformAppRecord {
     pub is_user_scope: bool,
 }
 
+/// 静态/准静态硬件与系统概览信息（只读）。
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SystemHardwareInfo {
+    pub cpu_model: String,
+    pub cpu_cores: u32,
+    pub os_display: String,
+    pub arch: String,
+    pub total_memory_bytes: u64,
+    pub uptime_secs: u64,
+}
+
+/// 平台原始 CPU 累计时间片（用于相邻两次采样做差计算真实占用率）。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RawCpuTicks {
+    pub user: u64,
+    pub system: u64,
+    pub idle: u64,
+}
+
+/// 平台原始内存占用快照。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RawMemorySample {
+    pub total_bytes: u64,
+    pub used_bytes: u64,
+    pub swap_used_bytes: u64,
+}
+
+/// 平台原始网络累计收发字节数。
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RawNetSample {
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub interface_name: String,
+}
+
+/// 平台原始单进程资源快照。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RawProcessSample {
+    pub pid: u32,
+    pub name: String,
+    pub memory_bytes: u64,
+    /// 进程累计 CPU 耗时（纳秒），供跨采样做差计算 `% CPU`。
+    pub cpu_time_ns: u64,
+}
+
+/// 跨平台单次原始系统状态快照（纯只读，无任何后台驻留）。
+#[derive(Clone, Debug, Default)]
+pub struct RawSystemSample {
+    pub hardware: SystemHardwareInfo,
+    pub cpu_ticks: RawCpuTicks,
+    pub load_avg_1m: Option<f64>,
+    pub memory: RawMemorySample,
+    pub volumes: Vec<DiskVolumeInfo>,
+    pub network: RawNetSample,
+    pub processes: Vec<RawProcessSample>,
+}
+
 /// 移入系统废纸篓 / 回收站失败的明确错误分类。
 /// 严禁任何实现在回收站不可用时静默降级为永久删除。
 #[derive(Debug, Error)]

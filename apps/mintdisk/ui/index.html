@@ -21,11 +21,12 @@
         <button class="pill-tab" type="button" data-tab="clean">智能清理</button>
         <button class="pill-tab" type="button" data-tab="purge">项目清理</button>
         <button class="pill-tab" type="button" data-tab="uninstall">软件卸载</button>
+        <button class="pill-tab" type="button" data-tab="status">系统状态</button>
         <button class="pill-tab" type="button" data-tab="whitelist">
           <span>白名单</span>
           <span class="pill-tab-count hidden" id="nav-whitelist-count">0</span>
         </button>
-        <button class="pill-tab" type="button" data-tab="diagnostics">设置与日志</button>
+        <button class="pill-tab" type="button" data-tab="diagnostics">设置</button>
       </nav>
 
       <div class="header-right">
@@ -113,7 +114,13 @@
         <div class="panel-scroll" id="uninstall-content"></div>
       </section>
 
-      <!-- 5. 保护白名单 -->
+      <!-- 5. 系统状态（按需实时 Bento 健康看板 + 活跃进程表，切页即停、关窗 0 MB） -->
+      <section class="panel" id="panel-status" data-panel="status">
+        <div id="status-error-slot"></div>
+        <div class="panel-scroll status-scroll" id="status-content"></div>
+      </section>
+
+      <!-- 6. 保护白名单 -->
       <section class="panel" id="panel-whitelist" data-panel="whitelist">
         <div class="subview-header">
           <div class="subview-title-wrap">

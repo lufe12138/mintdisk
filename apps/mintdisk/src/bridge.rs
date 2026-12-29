@@ -7,6 +7,7 @@ use mintdisk_core::{
     AppConfig, AppLogger, AppPaths, CleanModule, DeleteMode, DiskVolumeInfo, OperationAuditLog,
     PlatformTrash, ScanCancelToken, ThemeMode, build_diagnostic_report,
 };
+use mintdisk_monitor::{MonitorSampler, SystemStatusSnapshot};
 use mintdisk_safety::{
     DeleteBatchReport, DeleteRequest, DeleteStatus, GuardContext, PathGuard, SafeDeleter,
 };
@@ -54,6 +55,8 @@ pub enum FrontendCommand {
     LaunchNativeUninstaller {
         app_id: String,
     },
+    StartMonitor,
+    StopMonitor,
     CancelScan,
     ExecuteDelete {
         scope: String,
@@ -139,6 +142,9 @@ pub enum BackendEvent {
     },
     AppInspect {
         report: AppInspectReport,
+    },
+    MonitorSnapshot {
+        snapshot: SystemStatusSnapshot,
     },
     ScanCancelled,
     DeleteComplete {
@@ -267,6 +273,7 @@ pub struct BridgeState {
     pub audit_log: OperationAuditLog,
     pub config: Arc<Mutex<AppConfig>>,
     pub active_cancel: Arc<Mutex<Option<ScanCancelToken>>>,
+    pub monitor_cancel: Arc<Mutex<Option<ScanCancelToken>>>,
     pub last_analysis: Arc<Mutex<Option<AnalysisReport>>>,
     pub last_apps: Arc<Mutex<Vec<AppEntry>>>,
 }
@@ -280,14 +287,23 @@ impl BridgeState {
             audit_log,
             config: Arc::new(Mutex::new(config)),
             active_cancel: Arc::new(Mutex::new(None)),
+            monitor_cancel: Arc::new(Mutex::new(None)),
             last_analysis: Arc::new(Mutex::new(None)),
             last_apps: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
-    /// 取消当前正在运行的扫描或批量任务（切页、停止或关窗时调用）。
+    /// 取消当前正在运行的扫描、批量任务及按需系统监控线程（关窗时确保 0 后台线程）。
     pub fn cancel_active(&self) {
         if let Some(token) = self.active_cancel.lock().unwrap().take() {
+            token.cancel();
+        }
+        self.stop_monitor();
+    }
+
+    /// 停止按需系统状态采样线程（切离「系统状态」页或关闭窗口时调用）。
+    pub fn stop_monitor(&self) {
+        if let Some(token) = self.monitor_cancel.lock().unwrap().take() {
             token.cancel();
         }
     }
@@ -551,6 +567,40 @@ impl BridgeState {
                         });
                     }
                 }
+            }
+            FrontendCommand::StartMonitor => {
+                self.stop_monitor();
+                let token = ScanCancelToken::new();
+                *self.monitor_cancel.lock().unwrap() = Some(token.clone());
+                std::thread::spawn(move || {
+                    let mut sampler = MonitorSampler::new();
+                    // 首次立即返回硬件、内存、磁盘与进程快照，350ms 后补一次差值刷新实时 CPU/网速，随后每 1.5s 增量采样
+                    let first = sampler.sample();
+                    if token.is_cancelled() {
+                        return;
+                    }
+                    emit(BackendEvent::MonitorSnapshot { snapshot: first });
+
+                    if !sleep_cancellable(&token, std::time::Duration::from_millis(350)) {
+                        return;
+                    }
+                    loop {
+                        if token.is_cancelled() {
+                            break;
+                        }
+                        let snap = sampler.sample();
+                        if token.is_cancelled() {
+                            break;
+                        }
+                        emit(BackendEvent::MonitorSnapshot { snapshot: snap });
+                        if !sleep_cancellable(&token, std::time::Duration::from_millis(1500)) {
+                            break;
+                        }
+                    }
+                });
+            }
+            FrontendCommand::StopMonitor => {
+                self.stop_monitor();
             }
             FrontendCommand::CancelScan => {
                 self.cancel_active();
@@ -874,6 +924,20 @@ fn query_local_disk_volume(path: &Path) -> Option<DiskVolumeInfo> {
         let _ = path;
         None
     }
+}
+
+fn sleep_cancellable(token: &ScanCancelToken, total: std::time::Duration) -> bool {
+    let step = std::time::Duration::from_millis(60);
+    let mut waited = std::time::Duration::ZERO;
+    while waited < total {
+        if token.is_cancelled() {
+            return false;
+        }
+        let chunk = step.min(total.saturating_sub(waited));
+        std::thread::sleep(chunk);
+        waited += chunk;
+    }
+    !token.is_cancelled()
 }
 
 fn detect_default_code_dir(home: &Path) -> PathBuf {

@@ -86,6 +86,10 @@
   --bg-ambient: radial-gradient(72% 54% at 50% -12%, rgba(56, 189, 248, 0.12) 0%, rgba(14, 116, 144, 0.07) 44%, transparent 78%);
 }
 
+[data-theme="dark"][data-tab="status"] {
+  --bg-ambient: radial-gradient(76% 52% at 50% -12%, rgba(56, 189, 248, 0.14) 0%, rgba(52, 211, 153, 0.05) 45%, transparent 78%);
+}
+
 [data-theme="dark"][data-tab="whitelist"],
 [data-theme="dark"][data-tab="diagnostics"] {
   --bg-ambient: radial-gradient(66% 48% at 50% -14%, rgba(148, 163, 184, 0.1) 0%, transparent 72%);
@@ -2059,6 +2063,421 @@ body {
   padding: 14px 4px;
   font-size: 12.5px;
   color: var(--text-secondary);
+}
+
+/* ==========================================================================
+   系统状态看板（按需 Bento 仪表网格 + 活跃进程表，切页即停、关窗 0 MB）
+   ========================================================================== */
+.status-scroll {
+  padding: 6px 24px 28px;
+  gap: 14px;
+}
+
+.status-bento-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.status-bento-row-1 {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr 1fr;
+  gap: 12px;
+}
+
+.status-bento-row-2 {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr;
+  gap: 12px;
+}
+
+[data-theme="light"] .status-bento-shell {
+  gap: 0;
+  border-radius: var(--radius-md);
+  background: var(--surface-card-strong);
+  border: 1px solid var(--border-hairline);
+  overflow: hidden;
+}
+
+[data-theme="light"] .status-bento-row-1,
+[data-theme="light"] .status-bento-row-2 {
+  gap: 0;
+}
+
+[data-theme="light"] .status-bento-row-2 {
+  border-top: 1px solid var(--border-hairline);
+}
+
+[data-theme="light"] .bento-card {
+  border-radius: 0;
+  background: transparent;
+  border: none;
+}
+
+[data-theme="light"] .bento-card + .bento-card {
+  border-left: 1px solid var(--border-hairline);
+}
+
+.bento-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 15px 17px;
+  border-radius: var(--radius-md);
+  background: var(--surface-card);
+  border: 1px solid var(--border-hairline);
+  min-width: 0;
+}
+
+.bento-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bento-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 620;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.bento-label svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.bento-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-card-strong);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bento-health-body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.bento-health-left {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bento-kpi-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bento-kpi {
+  font-size: 27px;
+  font-weight: 500;
+  letter-spacing: -0.025em;
+  line-height: 1.08;
+  color: var(--text-primary);
+}
+
+.bento-kpi-hero {
+  font-size: 32px;
+  font-weight: 560;
+}
+
+.bento-kpi-unit {
+  font-size: 16px;
+  font-weight: 450;
+  color: var(--text-secondary);
+  margin-left: 2px;
+}
+
+.bento-kpi-status {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ok);
+}
+
+.bento-kpi-status.warn {
+  color: var(--warn);
+}
+
+.bento-sub {
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bento-hw-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.bento-dial-wrap {
+  position: relative;
+  width: 82px;
+  height: 82px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bento-dial-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+/* CPU 20 柱分段均衡器 */
+.eq-chart {
+  display: grid;
+  grid-template-columns: repeat(20, minmax(0, 1fr));
+  align-items: end;
+  gap: 3px;
+  height: 36px;
+  padding: 2px 0;
+}
+
+.eq-bar {
+  border-radius: 3px;
+  min-height: 4px;
+  background: linear-gradient(180deg, var(--accent) 0%, var(--accent-strong) 100%);
+  opacity: 0.9;
+  transition: height 220ms ease;
+}
+
+.eq-bar.low {
+  background: var(--surface-card-strong);
+  opacity: 1;
+}
+
+.eq-bar.high {
+  background: var(--warn);
+}
+
+/* 内存与磁盘水平计量条 */
+.meter-bar-lg {
+  height: 9px;
+  border-radius: 999px;
+  background: var(--surface-inset);
+  border: 1px solid var(--border-hairline);
+  overflow: hidden;
+}
+
+.meter-bar-lg-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent-strong), var(--accent));
+  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.meter-bar-lg-fill.warn {
+  background: linear-gradient(90deg, #d97706, var(--warn));
+}
+
+.disk-mini-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.disk-mini-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.disk-mini-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.net-spark-svg {
+  width: 100%;
+  height: 36px;
+  display: block;
+}
+
+/* 底部活跃进程表 */
+.proc-card {
+  border-radius: var(--radius-md);
+  background: var(--surface-card);
+  border: 1px solid var(--border-hairline);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+
+.proc-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--border-hairline);
+  flex-wrap: wrap;
+}
+
+.proc-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.proc-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 620;
+  color: var(--text-primary);
+}
+
+.proc-live-note {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.proc-table-head,
+.proc-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px 128px 72px;
+  align-items: center;
+  gap: 12px;
+  padding: 0 16px;
+}
+
+.proc-table-head {
+  height: 30px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--surface-inset);
+}
+
+.proc-table-head span:not(:first-child) {
+  text-align: right;
+}
+
+.proc-row {
+  height: 37px;
+  border-bottom: 1px solid var(--border-hairline);
+  font-size: 12.5px;
+  transition: background 120ms ease;
+}
+
+.proc-row:last-child {
+  border-bottom: none;
+}
+
+.proc-row:hover {
+  background: var(--surface-card-hover);
+}
+
+.proc-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.proc-badge {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--tile-ink);
+  border: 1px solid var(--tile-border);
+  flex-shrink: 0;
+}
+
+.proc-name-text {
+  font-weight: 540;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.proc-metric-cell {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.proc-micro-track {
+  width: 44px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--surface-card-strong);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.proc-micro-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.proc-micro-fill.warn {
+  background: var(--warn);
+}
+
+.proc-pid-cell {
+  text-align: right;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+@media (max-width: 980px) {
+  .status-bento-row-1,
+  .status-bento-row-2 {
+    grid-template-columns: 1fr;
+  }
+  [data-theme="light"] .bento-card + .bento-card {
+    border-left: none;
+    border-top: 1px solid var(--border-hairline);
+  }
 }
 
 /* ==========================================================================

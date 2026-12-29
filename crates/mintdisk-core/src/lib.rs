@@ -12,6 +12,7 @@ pub use logging::{
 };
 pub use model::{
     CleanCandidate, CleanModule, DeleteMode, DiskVolumeInfo, PhysicalSizeInfo, PlatformAppRecord,
-    PlatformTrash, RiskLevel, TrashError,
+    PlatformTrash, RawCpuTicks, RawMemorySample, RawNetSample, RawProcessSample, RawSystemSample,
+    RiskLevel, SystemHardwareInfo, TrashError,
 };
 pub use redact::{redact_path, redact_text};

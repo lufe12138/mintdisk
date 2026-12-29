@@ -1,5 +1,7 @@
 use mintdisk_core::{
-    DiskVolumeInfo, PhysicalSizeInfo, PlatformAppRecord, PlatformTrash, TrashError,
+    DiskVolumeInfo, PhysicalSizeInfo, PlatformAppRecord, PlatformTrash, RawCpuTicks,
+    RawMemorySample, RawNetSample, RawProcessSample, RawSystemSample, SystemHardwareInfo,
+    TrashError,
 };
 use std::collections::HashSet;
 use std::fs;
@@ -10,9 +12,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{
-    E_ABORT, E_ACCESSDENIED, ERROR_NO_MORE_ITEMS, ERROR_SHARING_VIOLATION, ERROR_SUCCESS,
-    RPC_E_CHANGED_MODE, S_FALSE, S_OK,
+    CloseHandle, E_ABORT, E_ACCESSDENIED, ERROR_NO_MORE_ITEMS, ERROR_SHARING_VIOLATION,
+    ERROR_SUCCESS, FILETIME, HANDLE, RPC_E_CHANGED_MODE, S_FALSE, S_OK,
 };
+use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
 use windows::Win32::Storage::FileSystem::{
     GetCompressedFileSizeW, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
     GetVolumeInformationW, INVALID_FILE_SIZE,
@@ -22,10 +25,20 @@ use windows::Win32::System::Com::{
     CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
     REG_DWORD, REG_EXPAND_SZ, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegEnumKeyExW,
     RegOpenKeyExW, RegQueryValueExW,
+};
+use windows::Win32::System::SystemInformation::{
+    GetSystemInfo, GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX, SYSTEM_INFO,
+};
+use windows::Win32::System::Threading::{
+    GetProcessTimes, GetSystemTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Shell::{
     FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING,
@@ -841,4 +854,265 @@ fn to_wide_nul(s: &str) -> Vec<u16> {
     let mut v: Vec<u16> = s.encode_utf16().collect();
     v.push(0);
     v
+}
+
+struct WinHandleGuard(HANDLE);
+
+impl Drop for WinHandleGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: 仅释放本守卫拥有的有效 Win32 句柄。
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+/// 采集 Windows 当前瞬时系统健康原始快照（纯 Win32 只读 API，零子进程、零常驻）。
+pub fn sample_raw_system_state() -> RawSystemSample {
+    let mut sys_info = SYSTEM_INFO::default();
+    // SAFETY: sys_info 为有效可写结构。
+    unsafe { GetSystemInfo(&mut sys_info) };
+    let cpu_cores = sys_info.dwNumberOfProcessors.max(1);
+    let cpu_model = read_windows_cpu_name().unwrap_or_else(|| "Windows CPU".to_string());
+    let uptime_secs = unsafe { GetTickCount64() } / 1000;
+    let memory = query_win_memory();
+
+    let hardware = SystemHardwareInfo {
+        cpu_model,
+        cpu_cores,
+        os_display: "Windows".to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        total_memory_bytes: memory.total_bytes,
+        uptime_secs,
+    };
+
+    let cpu_ticks = query_win_cpu_ticks();
+    let volumes = list_local_volumes();
+    let network = query_win_network();
+    let processes = query_win_processes();
+
+    RawSystemSample {
+        hardware,
+        cpu_ticks,
+        load_avg_1m: None,
+        memory,
+        volumes,
+        network,
+        processes,
+    }
+}
+
+fn read_windows_cpu_name() -> Option<String> {
+    let sub = to_wide_nul(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0");
+    let mut hkey = HKEY::default();
+    // SAFETY: 只读打开处理器型号注册表键。
+    let err = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR::from_raw(sub.as_ptr()),
+            None,
+            KEY_READ,
+            &mut hkey,
+        )
+    };
+    if err != ERROR_SUCCESS {
+        return None;
+    }
+    let _guard = RegKeyGuard(hkey);
+    reg_read_string(hkey, "ProcessorNameString")
+}
+
+fn filetime_to_u64(ft: FILETIME) -> u64 {
+    ((u64::from(ft.dwHighDateTime)) << 32) | u64::from(ft.dwLowDateTime)
+}
+
+fn query_win_cpu_ticks() -> RawCpuTicks {
+    let mut idle = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    // SAFETY: 三个输出指针均有效。
+    if unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)) }.is_err() {
+        return RawCpuTicks::default();
+    }
+    let idle_u = filetime_to_u64(idle);
+    let kernel_u = filetime_to_u64(kernel);
+    let user_u = filetime_to_u64(user);
+    // Win32 GetSystemTimes 中 kernel 包含 idle，必须扣除 idle 才是真实系统态耗时
+    let sys_only = kernel_u.saturating_sub(idle_u);
+    RawCpuTicks {
+        user: user_u,
+        system: sys_only,
+        idle: idle_u,
+    }
+}
+
+fn query_win_memory() -> RawMemorySample {
+    let mut mem = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..MEMORYSTATUSEX::default()
+    };
+    // SAFETY: dwLength 已按 MSDN 规范设置为结构体大小。
+    if unsafe { GlobalMemoryStatusEx(&mut mem) }.is_err() {
+        return RawMemorySample::default();
+    }
+    let used_bytes = mem.ullTotalPhys.saturating_sub(mem.ullAvailPhys);
+    let commit_used = mem.ullTotalPageFile.saturating_sub(mem.ullAvailPageFile);
+    let swap_used_bytes = commit_used.saturating_sub(used_bytes);
+    RawMemorySample {
+        total_bytes: mem.ullTotalPhys,
+        used_bytes,
+        swap_used_bytes,
+    }
+}
+
+fn query_win_network() -> RawNetSample {
+    let mut table_ptr: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+    // SAFETY: GetIfTable2 分配 MIB_IF_TABLE2，随后必定由 FreeMibTable 释放。
+    let err = unsafe { GetIfTable2(&mut table_ptr) };
+    if err != ERROR_SUCCESS || table_ptr.is_null() {
+        return RawNetSample::default();
+    }
+
+    let mut rx_bytes = 0u64;
+    let mut tx_bytes = 0u64;
+    let mut best_name = String::new();
+    let mut best_sum = 0u64;
+
+    // SAFETY: table_ptr 非空且 NumEntries 由系统保证有效。
+    unsafe {
+        let count = (*table_ptr).NumEntries as usize;
+        let rows = std::slice::from_raw_parts((*table_ptr).Table.as_ptr(), count);
+        for row in rows {
+            // OperStatus == 1 (IfOperStatusUp)，跳过回环(24)和隧道(131)
+            if row.OperStatus.0 != 1 || row.Type == 24 || row.Type == 131 {
+                continue;
+            }
+            // 仅汇总物理以太网(6)与无线网卡(71)或硬件接口
+            if row.Type != 6 && row.Type != 71 {
+                continue;
+            }
+            rx_bytes = rx_bytes.saturating_add(row.InOctets);
+            tx_bytes = tx_bytes.saturating_add(row.OutOctets);
+            let sum = row.InOctets.saturating_add(row.OutOctets);
+            if sum >= best_sum {
+                best_sum = sum;
+                let end = row
+                    .Alias
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(row.Alias.len());
+                let alias = String::from_utf16_lossy(&row.Alias[..end]).trim().to_string();
+                best_name = if alias.is_empty() {
+                    if row.Type == 71 {
+                        "Wi-Fi".to_string()
+                    } else {
+                        "Ethernet".to_string()
+                    }
+                } else {
+                    alias
+                };
+            }
+        }
+        FreeMibTable(table_ptr.cast());
+    }
+
+    RawNetSample {
+        rx_bytes,
+        tx_bytes,
+        interface_name: if best_name.is_empty() {
+            "网络".to_string()
+        } else {
+            best_name
+        },
+    }
+}
+
+fn query_win_processes() -> Vec<RawProcessSample> {
+    // SAFETY: 只读创建系统进程快照，由 WinHandleGuard 自动释放。
+    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return Vec::new();
+    };
+    let _snap_guard = WinHandleGuard(snap);
+
+    let mut pe = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..PROCESSENTRY32W::default()
+    };
+    // SAFETY: dwSize 已正确设置。
+    if unsafe { Process32FirstW(snap, &mut pe) }.is_err() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    loop {
+        let pid = pe.th32ProcessID;
+        if pid > 4 {
+            let end = pe
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(pe.szExeFile.len());
+            let name = String::from_utf16_lossy(&pe.szExeFile[..end]).trim().to_string();
+            if !name.is_empty()
+                && let Ok(proc_handle) =
+                    // SAFETY: 仅请求最小只读查询权限，不触碰高特权系统进程。
+                    (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+            {
+                let _proc_guard = WinHandleGuard(proc_handle);
+                let mut pmc = PROCESS_MEMORY_COUNTERS {
+                    cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+                    ..PROCESS_MEMORY_COUNTERS::default()
+                };
+                let memory_bytes = if unsafe {
+                    GetProcessMemoryInfo(
+                        proc_handle,
+                        &mut pmc,
+                        std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+                    )
+                }
+                .is_ok()
+                {
+                    pmc.WorkingSetSize as u64
+                } else {
+                    0
+                };
+
+                let mut create_t = FILETIME::default();
+                let mut exit_t = FILETIME::default();
+                let mut kernel_t = FILETIME::default();
+                let mut user_t = FILETIME::default();
+                let cpu_time_ns = if unsafe {
+                    GetProcessTimes(
+                        proc_handle,
+                        &mut create_t,
+                        &mut exit_t,
+                        &mut kernel_t,
+                        &mut user_t,
+                    )
+                }
+                .is_ok()
+                {
+                    filetime_to_u64(kernel_t)
+                        .saturating_add(filetime_to_u64(user_t))
+                        .saturating_mul(100)
+                } else {
+                    0
+                };
+
+                out.push(RawProcessSample {
+                    pid,
+                    name,
+                    memory_bytes,
+                    cpu_time_ns,
+                });
+            }
+        }
+
+        // SAFETY: 继续枚举下一条快照进程。
+        if unsafe { Process32NextW(snap, &mut pe) }.is_err() {
+            break;
+        }
+    }
+
+    out
 }
