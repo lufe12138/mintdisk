@@ -434,17 +434,16 @@ impl PathGuard {
 
 /// 统一判断元数据是否指向符号链接、NTFS Junction、挂载点或云端重解析点。
 pub fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            return true;
-        }
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
     }
-    false
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
 }
 
 /// macOS 顶层系统别名 `/var -> /private/var`、`/tmp -> /private/tmp` 是操作系统自带结构。
