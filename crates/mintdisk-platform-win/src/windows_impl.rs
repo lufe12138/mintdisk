@@ -1,15 +1,18 @@
-use mintdisk_core::{PhysicalSizeInfo, PlatformTrash, TrashError};
+use mintdisk_core::{DiskVolumeInfo, PhysicalSizeInfo, PlatformTrash, TrashError};
 use std::fs;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{
     E_ABORT, E_ACCESSDENIED, ERROR_SHARING_VIOLATION, RPC_E_CHANGED_MODE, S_FALSE, S_OK,
 };
-use windows::Win32::Storage::FileSystem::{GetCompressedFileSizeW, INVALID_FILE_SIZE};
+use windows::Win32::Storage::FileSystem::{
+    GetCompressedFileSizeW, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
+    GetVolumeInformationW, INVALID_FILE_SIZE,
+};
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
     CoInitializeEx, CoUninitialize,
@@ -372,4 +375,115 @@ pub fn detach_console_if_owned() {
         // SAFETY: 当前进程独占此控制台，安全释放避免残留黑色命令行窗口。
         let _ = unsafe { FreeConsole() };
     }
+}
+
+const DRIVE_FIXED: u32 = 3;
+
+/// 查询指定路径所在磁盘卷的只读容量信息（调用 `GetDiskFreeSpaceExW`）。
+pub fn query_disk_volume(path: &Path) -> Option<DiskVolumeInfo> {
+    let mut probe = path;
+    while !probe.exists() {
+        probe = probe.parent()?;
+    }
+
+    let mut wide: Vec<u16> = probe.as_os_str().encode_wide().collect();
+    wide.push(0);
+
+    let mut free_for_caller: u64 = 0;
+    let mut total_bytes: u64 = 0;
+    let mut total_free: u64 = 0;
+    // SAFETY: wide 为以 NUL 结尾的 UTF-16 路径，输出指针均有效。
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            PCWSTR::from_raw(wide.as_ptr()),
+            Some(&mut free_for_caller),
+            Some(&mut total_bytes),
+            Some(&mut total_free),
+        )
+    };
+    if ok.is_err() || total_bytes == 0 {
+        return None;
+    }
+
+    let used_bytes = total_bytes.saturating_sub(free_for_caller);
+    let system_drive = std::env::var("SYSTEMDRIVE")
+        .unwrap_or_else(|_| "C:".to_string())
+        .to_ascii_uppercase();
+    let mount_str = probe.display().to_string();
+    let is_system = mount_str.to_ascii_uppercase().starts_with(&system_drive);
+
+    Some(DiskVolumeInfo {
+        name: mount_str,
+        mount_point: probe.to_path_buf(),
+        total_bytes,
+        available_bytes: free_for_caller,
+        used_bytes,
+        is_system,
+    })
+}
+
+/// 枚举 Windows 本机固定磁盘分区（如 `C:\`、`D:\`）及其卷标与实时容量。
+pub fn list_local_volumes() -> Vec<DiskVolumeInfo> {
+    // SAFETY: 无参数 Win32 API，返回逻辑盘位掩码。
+    let mask = unsafe { GetLogicalDrives() };
+    let system_drive = std::env::var("SYSTEMDRIVE")
+        .unwrap_or_else(|_| "C:".to_string())
+        .to_ascii_uppercase();
+
+    let mut volumes = Vec::new();
+    for bit in 0u32..26 {
+        if (mask & (1 << bit)) == 0 {
+            continue;
+        }
+        let letter = (b'A' + bit as u8) as char;
+        let root_str = format!("{letter}:\\");
+        let mut wide_root: Vec<u16> = root_str.encode_utf16().collect();
+        wide_root.push(0);
+
+        // SAFETY: wide_root 为以 NUL 结尾的盘符根路径。
+        let drive_type = unsafe { GetDriveTypeW(PCWSTR::from_raw(wide_root.as_ptr())) };
+        if drive_type != DRIVE_FIXED {
+            continue;
+        }
+
+        let mount_path = PathBuf::from(&root_str);
+        let Some(mut vol) = query_disk_volume(&mount_path) else {
+            continue;
+        };
+
+        let label = read_windows_volume_label(&wide_root);
+        let drive_code = format!("{letter}:");
+        vol.name = if label.is_empty() {
+            format!("本地磁盘 ({drive_code})")
+        } else {
+            format!("{label} ({drive_code})")
+        };
+        vol.is_system = drive_code.eq_ignore_ascii_case(&system_drive);
+        volumes.push(vol);
+    }
+
+    volumes
+}
+
+fn read_windows_volume_label(wide_root: &[u16]) -> String {
+    let mut name_buf = [0u16; 261];
+    // SAFETY: wide_root 以 NUL 结尾，name_buf 为有效可写缓冲区。
+    let res = unsafe {
+        GetVolumeInformationW(
+            PCWSTR::from_raw(wide_root.as_ptr()),
+            Some(&mut name_buf),
+            None,
+            None,
+            None,
+            None,
+        )
+    };
+    if res.is_err() {
+        return String::new();
+    }
+    let len = name_buf
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(name_buf.len());
+    String::from_utf16_lossy(&name_buf[..len]).trim().to_string()
 }

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN" data-theme="dark" data-tab="analyze" data-os="macos">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -8,325 +8,210 @@
 </head>
 <body>
   <div class="app-shell">
-    <!-- 左侧极简导航栏 -->
-    <aside class="sidebar" aria-label="主导航">
-      <div class="brand">
-        <div class="brand-mark">
-          <img class="brand-logo" src="./logo.png" width="32" height="32" alt="MintDisk 图标" />
+    <!-- 顶部原生感悬浮胶囊导航栏（macOS 融合标题栏可拖拽） -->
+    <header class="app-header" id="app-drag-region">
+      <div class="header-left"></div>
+
+      <nav class="pill-nav" id="pill-nav" aria-label="主导航">
+        <div class="pill-nav-indicator" id="pill-nav-indicator" aria-hidden="true"></div>
+        <div class="pill-brand-badge" title="MintDisk · 关窗即 0 MB">
+          <img src="./logo.png" width="22" height="22" alt="MintDisk" />
         </div>
-        <div class="brand-text">
-          <span class="brand-name">MintDisk</span>
-          <span class="brand-sub" id="app-meta">v0.1.0 · 关窗即 0 MB</span>
-        </div>
-      </div>
-
-      <nav class="nav-list">
-        <button class="nav-item active" type="button" data-tab="analyze">
-          <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
-            <path d="M10 3a7 7 0 1 0 7 7h-7V3z" stroke-linejoin="round" />
-            <path d="M12.5 3.45A7 7 0 0 1 16.55 7.5H12.5V3.45z" stroke-linejoin="round" />
-          </svg>
-          <span>磁盘分析</span>
+        <button class="pill-tab active" type="button" data-tab="analyze">磁盘分析</button>
+        <button class="pill-tab" type="button" data-tab="clean">智能清理</button>
+        <button class="pill-tab" type="button" data-tab="purge">项目清理</button>
+        <button class="pill-tab" type="button" data-tab="whitelist">
+          <span>白名单</span>
+          <span class="pill-tab-count hidden" id="nav-whitelist-count">0</span>
         </button>
-
-        <button class="nav-item" type="button" data-tab="purge">
-          <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
-            <path d="M7 6L3 10l4 4M13 6l4 4-4 4M11 4l-2 12" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-          <span>项目清理</span>
-        </button>
-
-        <button class="nav-item" type="button" data-tab="clean">
-          <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
-            <path d="M12.5 3.5l4 4-7.5 7.5H5v-4l7.5-7.5z" stroke-linejoin="round" />
-            <path d="M3.5 16.5h13" stroke-linecap="round" />
-          </svg>
-          <span>智能清理</span>
-        </button>
-
-        <button class="nav-item" type="button" data-tab="whitelist">
-          <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
-            <path d="M10 2.5l6 2.5v4.6c0 3.7-2.5 6.8-6 7.9-3.5-1.1-6-4.2-6-7.9V5l6-2.5z" stroke-linejoin="round" />
-            <path d="M7.5 10.2l1.8 1.8 3.4-3.6" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-          <span>保护白名单</span>
-          <span class="nav-count" id="nav-whitelist-count">0</span>
-        </button>
-
-        <button class="nav-item" type="button" data-tab="diagnostics">
-          <svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
-            <rect x="3.5" y="3.5" width="13" height="13" rx="2.5" />
-            <path d="M6.5 7.5h7M6.5 10.5h7M6.5 13.5h4.5" stroke-linecap="round" />
-          </svg>
-          <span>诊断与设置</span>
-        </button>
+        <button class="pill-tab" type="button" data-tab="diagnostics">设置与日志</button>
       </nav>
 
-      <div class="sidebar-footer">
-        <div class="safety-pill" id="safety-pill">
-          <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="var(--accent-ink)" stroke-width="1.8" aria-hidden="true">
+      <div class="header-right">
+        <span class="safety-chip" id="safety-pill" title="所有清理默认移入系统回收站/废纸篓，并写入审计日志">
+          <svg width="13" height="13" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
             <path d="M10 2.5l6 2.5v4.6c0 3.7-2.5 6.8-6 7.9-3.5-1.1-6-4.2-6-7.9V5l6-2.5z" stroke-linejoin="round" />
             <path d="M7.5 10.2l1.8 1.8 3.4-3.6" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
-          <span id="safety-pill-text">防误删开启 · 进废纸篓</span>
-        </div>
-        <button class="theme-toggle" id="btn-theme-toggle" type="button" aria-label="切换明暗主题">
+          <span id="safety-pill-text">进废纸篓</span>
+        </span>
+        <button class="icon-circle-btn" id="btn-theme-toggle" type="button" title="切换深色 / 浅色外观" aria-label="切换明暗主题">
           <span id="theme-icon-wrap" aria-hidden="true"></span>
-          <span id="theme-toggle-label">浅色主题</span>
         </button>
       </div>
-    </aside>
+    </header>
 
-    <!-- 右侧主工作区 -->
+    <!-- 主工作画布 -->
     <main class="workspace">
       <div id="global-error-slot"></div>
 
-      <!-- 1. 磁盘分析 -->
+      <!-- 1. 磁盘分析（启动即见本机真实容量概览；扫描后切换为左侧目录 + 右侧矩形树图） -->
       <section class="panel active" id="panel-analyze" data-panel="analyze">
-        <header class="toolbar">
-          <div class="toolbar-title-group">
-            <h1 class="view-title">磁盘分析</h1>
-            <span class="view-hint">只读并发扫描 · 硬链接去重 · 不触发云盘下载</span>
-          </div>
-          <div class="toolbar-controls">
-            <div class="input-group grow">
-              <input id="analyze-path-input" class="text-input mono" type="text" placeholder="选择或输入要分析的目录绝对路径" autocomplete="off" />
-              <button class="btn btn-secondary" id="btn-analyze-pick" type="button">选择目录</button>
-            </div>
-            <button class="btn btn-primary" id="btn-analyze-start" type="button">开始扫描</button>
-            <button class="btn btn-danger-soft hidden" id="btn-analyze-stop" type="button">立即停止</button>
-          </div>
-        </header>
-
         <div id="analyze-error-slot"></div>
         <div id="analyze-notice-slot"></div>
         <div id="analyze-progress-slot" class="hidden"></div>
 
-        <div class="panel-body" id="analyze-content">
-          <div class="empty-state">
-            <div class="empty-icon" aria-hidden="true">
-              <svg viewBox="0 0 36 36" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.6">
-                <circle cx="18" cy="18" r="13" />
-                <path d="M18 5v13l9.2 9.2" stroke-linecap="round" stroke-linejoin="round" />
-                <circle cx="18" cy="18" r="2.5" fill="currentColor" stroke="none" />
-              </svg>
-            </div>
-            <h2 class="empty-title">准备分析目录占用</h2>
-            <p class="empty-desc">选择任意文件夹开始扫描，逐级下钻定位大目录与 Top 大文件。</p>
-          </div>
-        </div>
+        <!-- 隐藏保留目标路径状态与辅助输入框，绝不在渲染时覆写用户输入 -->
+        <input id="analyze-path-input" class="sr-only" type="text" aria-label="待分析目录路径" autocomplete="off" />
+
+        <div class="panel-stage" id="analyze-content"></div>
       </section>
 
-      <!-- 2. 项目清理 (Purge) -->
-      <section class="panel" id="panel-purge" data-panel="purge">
-        <header class="toolbar">
-          <div class="toolbar-title-group">
-            <h1 class="view-title">项目清理</h1>
-            <span class="view-hint">按项目标志文件精准识别 · 自动剪枝不重复嵌套</span>
-          </div>
-          <div class="toolbar-controls">
-            <div class="input-group grow">
-              <input id="purge-path-input" class="text-input mono" type="text" placeholder="选择代码仓库根目录（如 Developer / Projects）" autocomplete="off" />
-              <button class="btn btn-secondary" id="btn-purge-pick" type="button">选择目录</button>
-            </div>
-            <label class="inline-field" title="近期修改过源码的项目默认不勾选">
-              <span>活跃保护</span>
-              <input id="purge-days-input" class="num-input mono" type="number" min="0" max="365" value="7" />
-              <span>天</span>
-            </label>
-            <label class="inline-check" id="purge-xcode-wrap">
-              <input id="purge-xcode-check" type="checkbox" checked />
-              <span>含 Xcode DerivedData</span>
-            </label>
-            <button class="btn btn-primary" id="btn-purge-start" type="button">扫描构建产物</button>
-            <button class="btn btn-danger-soft hidden" id="btn-purge-stop" type="button">立即停止</button>
-          </div>
-        </header>
-
-        <div id="purge-error-slot"></div>
-        <div id="purge-notice-slot"></div>
-        <div id="purge-progress-slot" class="hidden"></div>
-
-        <div class="panel-body" id="purge-content">
-          <div class="empty-state">
-            <div class="empty-icon" aria-hidden="true">
-              <svg viewBox="0 0 36 36" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.6">
-                <path d="M13 11L6 18l7 7M23 11l7 7-7 7M20 7l-4 22" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
-            </div>
-            <h2 class="empty-title">精准瘦身开发构建垃圾</h2>
-            <p class="empty-desc">仅匹配同级存在项目标志文件的 target / node_modules / dist / build / .venv，默认保护近期活跃项目。</p>
-          </div>
-        </div>
-      </section>
-
-      <!-- 3. 智能清理 (Installer + Safe Cache) -->
+      <!-- 2. 智能清理（扫描前居中雕塑舞台，扫描后分组清透核对清单） -->
       <section class="panel" id="panel-clean" data-panel="clean">
-        <header class="toolbar">
-          <div class="toolbar-title-group">
-            <h1 class="view-title">智能清理</h1>
-            <span class="view-hint">只扫描旧安装包与明确安全的用户级缓存 · 绝不触碰密码与个人文档</span>
-          </div>
-          <div class="toolbar-controls">
-            <label class="inline-check">
-              <input id="clean-caches-check" type="checkbox" checked />
-              <span>安全应用缓存</span>
-            </label>
-            <label class="inline-check">
-              <input id="clean-installers-check" type="checkbox" checked />
-              <span>下载/桌面旧安装包</span>
-            </label>
-            <label class="inline-field">
-              <span>存放超过</span>
-              <input id="clean-days-input" class="num-input mono" type="number" min="0" max="3650" value="30" />
-              <span>天</span>
-            </label>
-            <button class="btn btn-primary" id="btn-clean-start" type="button">扫描可清理项</button>
-            <button class="btn btn-danger-soft hidden" id="btn-clean-stop" type="button">立即停止</button>
-          </div>
-        </header>
-
         <div id="clean-error-slot"></div>
         <div id="clean-notice-slot"></div>
         <div id="clean-progress-slot" class="hidden"></div>
 
-        <div class="panel-body" id="clean-content">
-          <div class="empty-state">
-            <div class="empty-icon" aria-hidden="true">
-              <svg viewBox="0 0 36 36" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.6">
-                <path d="M22.5 6.5l7 7-13.5 13.5H9v-7L22.5 6.5z" stroke-linejoin="round" />
-                <path d="M6 30h24" stroke-linecap="round" />
-              </svg>
-            </div>
-            <h2 class="empty-title">只读预演，勾选确认后再清理</h2>
-            <p class="empty-desc">旧安装包全部默认不勾选并标为「需人工核对」，确认后默认移入系统回收站/废纸篓。</p>
-          </div>
-        </div>
+        <div class="panel-stage" id="clean-content"></div>
+      </section>
+
+      <!-- 3. 项目清理（开发者构建产物精准扫描与分组清理） -->
+      <section class="panel" id="panel-purge" data-panel="purge">
+        <div id="purge-error-slot"></div>
+        <div id="purge-notice-slot"></div>
+        <div id="purge-progress-slot" class="hidden"></div>
+
+        <input id="purge-path-input" class="sr-only" type="text" aria-label="代码仓库根目录" autocomplete="off" />
+
+        <div class="panel-stage" id="purge-content"></div>
       </section>
 
       <!-- 4. 保护白名单 -->
       <section class="panel" id="panel-whitelist" data-panel="whitelist">
-        <header class="toolbar">
-          <div class="toolbar-title-group">
-            <h1 class="view-title">保护白名单</h1>
-            <span class="view-hint">扫描与执行双层拦截 · 命中目录及其子路径永不被删除</span>
+        <div class="subview-header">
+          <div class="subview-title-wrap">
+            <h1 class="subview-title">保护白名单</h1>
+            <p class="subview-sub">扫描跳过且删除前由安全内核双层拦截，内置系统核心区、个人目录根路径及 .git / .ssh 保护。</p>
           </div>
-          <div class="toolbar-controls">
-            <div class="input-group grow">
-              <input id="whitelist-path-input" class="text-input mono" type="text" placeholder="选择或输入要永久保护的目录/文件绝对路径" autocomplete="off" />
-              <button class="btn btn-secondary" id="btn-whitelist-pick" type="button">选择目录</button>
-            </div>
-            <button class="btn btn-primary" id="btn-whitelist-add" type="button">加入白名单</button>
+          <div class="inline-add-bar">
+            <input id="whitelist-path-input" class="glass-input mono" type="text" placeholder="选择或输入需永久保护的目录/文件绝对路径" autocomplete="off" />
+            <button class="btn btn-subtle" id="btn-whitelist-pick" type="button">浏览</button>
+            <button class="btn btn-pill-primary btn-sm-pill" id="btn-whitelist-add" type="button">加入保护</button>
           </div>
-        </header>
+        </div>
 
         <div id="whitelist-error-slot"></div>
         <div id="whitelist-notice-slot"></div>
 
-        <div class="panel-body" id="whitelist-content"></div>
+        <div class="panel-scroll" id="whitelist-content"></div>
       </section>
 
-      <!-- 5. 诊断与设置 -->
+      <!-- 5. 设置与日志 -->
       <section class="panel" id="panel-diagnostics" data-panel="diagnostics">
-        <header class="toolbar">
-          <div class="toolbar-title-group">
-            <h1 class="view-title">诊断与设置</h1>
-            <span class="view-hint">偏好配置 · 操作审计账本 · 自动脱敏排障报告</span>
+        <div class="subview-header">
+          <div class="subview-title-wrap">
+            <h1 class="subview-title">设置与诊断日志</h1>
+            <p class="subview-sub" id="settings-env-meta">MintDisk v0.1.0 · 关窗即彻底退出，零后台常驻</p>
           </div>
-        </header>
+          <div class="subview-actions">
+            <button class="btn btn-subtle" id="btn-diag-open-dir" type="button">打开日志目录</button>
+            <button class="btn btn-subtle" id="btn-diag-copy" type="button">复制脱敏报告</button>
+            <button class="btn btn-subtle" id="btn-diag-export" type="button">导出排障文件</button>
+          </div>
+        </div>
 
         <div id="diagnostics-error-slot"></div>
         <div id="diagnostics-notice-slot"></div>
 
-        <div class="panel-body diag-layout">
-          <section class="surface-card settings-card">
-            <div class="card-head">
-              <h2 class="card-title">默认偏好设置</h2>
-              <button class="btn btn-secondary btn-sm" id="btn-save-settings" type="button">保存设置</button>
+        <div class="panel-scroll diag-scroll">
+          <section class="group-section">
+            <div class="group-head">
+              <div class="group-head-left">
+                <h2 class="group-title">偏好设置</h2>
+              </div>
+              <button class="btn btn-pill-primary btn-xs-pill" id="btn-save-settings" type="button">保存偏好</button>
             </div>
-            <div class="settings-row">
-              <label class="setting-field">
-                <span class="setting-label">界面主题</span>
+            <div class="group-card settings-card-grid">
+              <label class="setting-row-item">
+                <div class="setting-copy">
+                  <span class="setting-name">外观主题</span>
+                  <span class="setting-desc">默认极地深空暗色，可切换冰川浅色或跟随系统</span>
+                </div>
                 <div class="select-wrap">
-                  <select id="setting-theme" class="select-input">
-                    <option value="system">跟随系统</option>
-                    <option value="light">浅色（冰川晴白）</option>
-                    <option value="dark">深色（深海夜蓝）</option>
+                  <select id="setting-theme" class="glass-select">
+                    <option value="dark">深色（极地深空）</option>
+                    <option value="light">浅色（冰川晴雪）</option>
+                    <option value="system">跟随系统外观</option>
                   </select>
                 </div>
               </label>
-              <label class="setting-field">
-                <span class="setting-label">活跃项目保护</span>
-                <div class="unit-input">
-                  <input id="setting-active-days" class="num-input mono" type="number" min="0" max="365" value="7" />
-                  <span class="unit-suffix">天</span>
-                </div>
-              </label>
-              <label class="setting-field">
-                <span class="setting-label">旧安装包默认阈值</span>
-                <div class="unit-input">
-                  <input id="setting-installer-days" class="num-input mono" type="number" min="0" max="3650" value="30" />
-                  <span class="unit-suffix">天</span>
-                </div>
-              </label>
-            </div>
-            <div class="meta-strip" id="settings-env-meta"></div>
-          </section>
 
-          <section class="surface-card fda-card hidden" id="mac-fda-card">
-            <div class="card-head">
-              <div>
-                <h2 class="card-title">macOS 完全磁盘访问权限引导</h2>
-                <p class="card-sub">未授权时仍可正常使用用户目录分析与项目清理；授权后可完整读取 ~/Library 等受保护目录。</p>
-              </div>
-              <button class="btn btn-secondary btn-sm" id="btn-open-fda" type="button">前往系统设置授权</button>
+              <label class="setting-row-item">
+                <div class="setting-copy">
+                  <span class="setting-name">活跃项目保护期</span>
+                  <span class="setting-desc">此天数内改过源码的构建产物默认不勾选</span>
+                </div>
+                <div class="unit-control">
+                  <input id="setting-active-days" class="glass-num mono" type="number" min="0" max="365" value="7" />
+                  <span class="unit-label">天</span>
+                </div>
+              </label>
+
+              <label class="setting-row-item">
+                <div class="setting-copy">
+                  <span class="setting-name">旧安装包认定阈值</span>
+                  <span class="setting-desc">下载与桌面超过此天数的安装包才纳入提醒</span>
+                </div>
+                <div class="unit-control">
+                  <input id="setting-installer-days" class="glass-num mono" type="number" min="0" max="3650" value="30" />
+                  <span class="unit-label">天</span>
+                </div>
+              </label>
             </div>
           </section>
 
-          <section class="surface-card">
-            <div class="card-head">
-              <div>
-                <h2 class="card-title">日志与排障报告</h2>
-                <p class="card-sub">所有删除记录与运行异常均自动脱敏落盘，可随时回溯或导出排查。</p>
+          <section class="group-section hidden" id="mac-fda-card">
+            <div class="group-card fda-banner-row">
+              <div class="setting-copy">
+                <span class="setting-name">macOS 完全磁盘访问权限</span>
+                <span class="setting-desc">未授权时仍可正常使用用户目录分析；授权后可完整读取 ~/Library 等受保护目录，不漏扫也不报假 0 字节。</span>
               </div>
-              <div class="diag-actions">
-                <button class="btn btn-secondary btn-sm" id="btn-diag-refresh" type="button">刷新日志</button>
-                <button class="btn btn-secondary btn-sm" id="btn-diag-open-dir" type="button">打开日志目录</button>
-                <button class="btn btn-secondary btn-sm" id="btn-diag-copy" type="button">复制脱敏报告</button>
-                <button class="btn btn-primary btn-sm" id="btn-diag-export" type="button">导出排障文件</button>
+              <button class="btn btn-subtle" id="btn-open-fda" type="button">前往系统设置授权</button>
+            </div>
+          </section>
+
+          <section class="group-section">
+            <div class="group-head">
+              <div class="group-head-left">
+                <h2 class="group-title">操作审计日志</h2>
+                <span class="group-meta mono" id="op-log-count">0 条</span>
+              </div>
+              <div class="group-head-right">
+                <span class="group-note">所有删除动作均持久化记录至 operations.log</span>
+                <button class="btn btn-subtle btn-xs" id="btn-diag-refresh" type="button">刷新日志</button>
               </div>
             </div>
-
-            <div class="log-block">
-              <div class="log-block-head">
-                <span class="log-block-title">操作审计日志（operations.log）</span>
-                <span class="badge badge-neutral" id="op-log-count">0 条</span>
-              </div>
-              <pre class="log-box mono" id="op-log-box">(暂无清理操作记录)</pre>
+            <div class="group-card log-card">
+              <pre class="log-pre mono" id="op-log-box">(暂无清理操作记录)</pre>
             </div>
+          </section>
 
-            <div class="log-block">
-              <div class="log-block-head">
-                <span class="log-block-title">运行与崩溃日志（mintdisk.log）</span>
-                <span class="badge badge-neutral" id="app-log-count">0 条</span>
+          <section class="group-section">
+            <div class="group-head">
+              <div class="group-head-left">
+                <h2 class="group-title">运行与崩溃日志</h2>
+                <span class="group-meta mono" id="app-log-count">0 条</span>
               </div>
-              <pre class="log-box mono" id="app-log-box">(暂无运行日志)</pre>
+              <span class="group-note">单文件上限 1 MiB 滚动保存，自动脱敏凭据片段</span>
+            </div>
+            <div class="group-card log-card">
+              <pre class="log-pre mono" id="app-log-box">(暂无运行日志)</pre>
             </div>
           </section>
         </div>
       </section>
 
-      <!-- 底部固定勾选汇总确认条（仅在当前视图有选中项时滑入） -->
-      <div class="action-bar hidden" id="selection-action-bar" role="region" aria-label="已选清理项汇总">
-        <div class="action-bar-info">
-          <strong id="action-bar-summary">已选 0 项 · 预计释放 0 B</strong>
-          <span class="action-bar-sub" id="action-bar-mode-hint">确认后将安全移入系统废纸篓，随时可放回原处</span>
+      <!-- 底部悬浮岛式清理确认条（与顶部悬浮胶囊导航首尾呼应） -->
+      <footer class="floating-footer hidden" id="selection-action-bar" role="region" aria-label="已选清理项汇总">
+        <div class="footer-left">
+          <strong class="footer-count" id="action-bar-summary">已选 0 项</strong>
+          <span class="footer-hint" id="action-bar-mode-hint">默认移入系统废纸篓，随时可还原</span>
+          <span class="footer-sep" aria-hidden="true"></span>
+          <button class="btn btn-xs btn-subtle" id="btn-clear-selection" type="button">清空已选</button>
         </div>
-        <div class="action-bar-buttons">
-          <button class="btn btn-ghost" id="btn-clear-selection" type="button">清空已选</button>
-          <button class="btn btn-primary" id="btn-open-confirm" type="button">移入废纸篓</button>
-        </div>
-      </div>
+        <button class="btn btn-pill-primary btn-sm-pill" id="btn-open-confirm" type="button">移入废纸篓 · 0 B</button>
+      </footer>
     </main>
   </div>
 
@@ -334,8 +219,15 @@
   <div class="modal-backdrop hidden" id="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
     <div class="modal-card">
       <div class="modal-head">
-        <h2 class="modal-title" id="confirm-title">确认执行清理</h2>
-        <button class="icon-btn" id="btn-modal-close" type="button" aria-label="关闭">✕</button>
+        <div>
+          <h2 class="modal-title" id="confirm-title">确认执行清理</h2>
+          <p class="modal-sub" id="confirm-subtitle">请在执行前最后核对将要处理的路径清单</p>
+        </div>
+        <button class="icon-circle-btn" id="btn-modal-close" type="button" aria-label="关闭">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M4 4l8 8M12 4l-8 8" stroke-linecap="round" />
+          </svg>
+        </button>
       </div>
       <div class="modal-body">
         <div class="confirm-summary" id="confirm-summary-box"></div>
@@ -346,13 +238,13 @@
           <input id="confirm-permanent-check" type="checkbox" />
           <div>
             <strong>改为永久删除（谨慎勾选）</strong>
-            <span>默认不勾选：将移入<span class="trash-name-inline">废纸篓</span>可恢复；勾选后会直接从磁盘抹除且无法找回。</span>
+            <span>默认移入<span class="trash-name-inline">废纸篓</span>可随时还原；勾选后将直接从磁盘抹除，无法找回。</span>
           </div>
         </label>
       </div>
       <div class="modal-foot">
-        <button class="btn btn-secondary" id="btn-confirm-cancel" type="button">取消</button>
-        <button class="btn btn-primary" id="btn-confirm-execute" type="button">确认移入废纸篓</button>
+        <button class="btn btn-subtle" id="btn-confirm-cancel" type="button">取消</button>
+        <button class="btn btn-pill-primary" id="btn-confirm-execute" type="button">确认移入废纸篓</button>
       </div>
     </div>
   </div>

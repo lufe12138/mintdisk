@@ -1,8 +1,12 @@
-use mintdisk_core::{PhysicalSizeInfo, PlatformTrash, TrashError};
+use mintdisk_core::{DiskVolumeInfo, PhysicalSizeInfo, PlatformTrash, TrashError};
 use objc2_foundation::{NSFileManager, NSString, NSURL};
+use std::collections::HashSet;
+use std::ffi::CString;
 use std::fs;
 use std::io;
+use std::mem::MaybeUninit;
 use std::os::macos::fs::MetadataExt as MacMetadataExt;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt as UnixMetadataExt;
 use std::path::Path;
 
@@ -79,11 +83,120 @@ pub fn is_full_disk_access_denied(err: &io::Error) -> bool {
     matches!(err.raw_os_error(), Some(libc::EPERM) | Some(libc::EACCES))
 }
 
+/// 查询指定路径所在磁盘卷的只读容量信息（调用 `statvfs`，不触发云盘下载）。
+pub fn query_disk_volume(path: &Path) -> Option<DiskVolumeInfo> {
+    let mut probe = path;
+    while !probe.exists() {
+        probe = probe.parent()?;
+    }
+
+    let c_path = CString::new(probe.as_os_str().as_bytes()).ok()?;
+    let mut stat = MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: c_path 为合法 NUL 结尾路径，stat 指向有效未初始化 statvfs 结构。
+    let rc = unsafe { libc::statvfs(c_path.as_ptr(), stat.as_mut_ptr()) };
+    if rc != 0 {
+        return None;
+    }
+    // SAFETY: statvfs 返回 0 时结构体已完全初始化。
+    let stat = unsafe { stat.assume_init() };
+    let block_size = if stat.f_frsize > 0 {
+        stat.f_frsize
+    } else {
+        stat.f_bsize
+    };
+    let total_bytes = u64::from(stat.f_blocks).saturating_mul(block_size);
+    let available_bytes = u64::from(stat.f_bavail).saturating_mul(block_size);
+    let used_bytes = total_bytes.saturating_sub(available_bytes);
+
+    let is_system = probe == Path::new("/") || !probe.starts_with("/Volumes");
+    let name = if probe == Path::new("/") {
+        detect_mac_root_volume_name()
+    } else {
+        probe
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| probe.display().to_string())
+    };
+
+    Some(DiskVolumeInfo {
+        name,
+        mount_point: probe.to_path_buf(),
+        total_bytes,
+        available_bytes,
+        used_bytes,
+        is_system,
+    })
+}
+
+/// 枚举当前 Mac 的主磁盘与 `/Volumes` 下已挂载本地卷（只读、按设备号去重）。
+pub fn list_local_volumes() -> Vec<DiskVolumeInfo> {
+    let mut volumes = Vec::new();
+    let mut seen_devs = HashSet::new();
+
+    if let Ok(root_meta) = fs::symlink_metadata("/") {
+        seen_devs.insert(root_meta.dev());
+    }
+    if let Some(root_vol) = query_disk_volume(Path::new("/")) {
+        volumes.push(root_vol);
+    }
+
+    if let Ok(entries) = fs::read_dir("/Volumes") {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                continue;
+            }
+            if !seen_devs.insert(meta.dev()) {
+                continue;
+            }
+            if let Some(mut vol) = query_disk_volume(&path)
+                && vol.total_bytes > 0
+            {
+                vol.is_system = false;
+                vol.mount_point = path;
+                volumes.push(vol);
+            }
+        }
+    }
+
+    volumes
+}
+
+fn detect_mac_root_volume_name() -> String {
+    if let Ok(entries) = fs::read_dir("/Volumes") {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if let Ok(target) = fs::read_link(&path)
+                && target == Path::new("/")
+                && let Some(name) = path.file_name()
+            {
+                let label = name.to_string_lossy().into_owned();
+                if !label.is_empty() {
+                    return label;
+                }
+            }
+        }
+    }
+    "Macintosh HD".to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
     use tempfile::tempdir;
+
+    #[test]
+    fn query_disk_volume_returns_valid_root_capacity() {
+        let vol = query_disk_volume(Path::new("/")).expect("root volume info");
+        assert!(vol.total_bytes > 0);
+        assert!(vol.used_bytes <= vol.total_bytes);
+        assert!(vol.is_system);
+    }
 
     #[test]
     fn inspect_file_metadata_reports_physical_bytes_and_symlink_flag() {

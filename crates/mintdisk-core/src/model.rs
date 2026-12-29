@@ -82,6 +82,17 @@ pub struct PhysicalSizeInfo {
     pub link_count: u64,
 }
 
+/// 本机磁盘卷的只读容量概览信息（用于界面磁盘概览卡片与分析顶栏容量条）。
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct DiskVolumeInfo {
+    pub name: String,
+    pub mount_point: PathBuf,
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+    pub used_bytes: u64,
+    pub is_system: bool,
+}
+
 /// 移入系统废纸篓 / 回收站失败的明确错误分类。
 /// 严禁任何实现在回收站不可用时静默降级为永久删除。
 #[derive(Debug, Error)]

@@ -4,19 +4,33 @@
   // 严禁在 render*() 中覆写静态表单输入框的值；所有勾选状态由独立集合维护
   const state = {
     activeTab: "analyze",
+    analyzeSubView: "treemap", // "treemap" | "topfiles"
     initialized: false,
     os: "macos",
     arch: "",
     version: "0.1.0",
     trashLabel: "废纸篓",
+    homeDir: "",
     dataDir: "",
     logsDir: "",
     fdaSettingsUrl: null,
+    volumes: [],
+    quickTargets: [],
     config: {
-      theme: "system",
+      theme: "dark",
       active_project_days: 7,
       old_installer_days: 30,
       whitelist: { entries: [] },
+    },
+    // 智能清理 & 项目清理的轻量选项（独立于渲染，避免重绘丢失）
+    cleanOpts: {
+      includeCaches: true,
+      includeInstallers: true,
+      installerDays: 30,
+    },
+    purgeOpts: {
+      activeDays: 7,
+      includeXcode: true,
     },
     scanningScope: null,
     analyzeProgress: null,
@@ -47,8 +61,12 @@
       diagnostics: null,
     },
     pendingConfirm: null,
+    treemapObserver: null,
   };
 
+  // =========================================================================
+  // IPC 与基础格式化工具
+  // =========================================================================
   function postCommand(cmd) {
     if (window.ipc && typeof window.ipc.postMessage === "function") {
       window.ipc.postMessage(JSON.stringify(cmd));
@@ -67,7 +85,8 @@
       val /= 1024;
       idx += 1;
     }
-    return `${val.toFixed(2)} ${units[idx]}`;
+    const digits = val >= 100 ? 1 : 2;
+    return `${val.toFixed(digits)} ${units[idx]}`;
   }
 
   function escapeHtml(text) {
@@ -77,6 +96,33 @@
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
+  }
+
+  function shortenPath(rawPath) {
+    if (!rawPath) return "";
+    const str = String(rawPath);
+    if (state.homeDir && str.startsWith(state.homeDir)) {
+      const rest = str.slice(state.homeDir.length);
+      if (!rest) return "~";
+      if (rest.startsWith("/") || rest.startsWith("\\")) {
+        return `~${rest}`;
+      }
+    }
+    return str;
+  }
+
+  function baseName(rawPath) {
+    if (!rawPath) return "";
+    const trimmed = String(rawPath).replace(/[\\/]+$/, "");
+    const parts = trimmed.split(/[\\/]/);
+    return parts[parts.length - 1] || trimmed;
+  }
+
+  function parentDir(rawPath) {
+    if (!rawPath) return "";
+    const trimmed = String(rawPath).replace(/[\\/]+$/, "");
+    const idx = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+    return idx > 0 ? trimmed.slice(0, idx) : trimmed;
   }
 
   async function copyText(text, scope, okMsg) {
@@ -105,6 +151,29 @@
     }
   }
 
+  // =========================================================================
+  // 图标集合（统一 1.7px 精致描边）
+  // =========================================================================
+  const ICON_SUN =
+    '<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10" cy="10" r="3.4" /><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" stroke-linecap="round" /></svg>';
+  const ICON_MOON =
+    '<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M15.8 12.6A6.5 6.5 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4z" stroke-linejoin="round" /></svg>';
+  const ICON_FOLDER =
+    '<svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2.5 5.2A1.7 1.7 0 0 1 4.2 3.5h3.1l1.5 1.7h5A1.7 1.7 0 0 1 15.5 6.9v6.4a1.7 1.7 0 0 1-1.7 1.7H4.2a1.7 1.7 0 0 1-1.7-1.7V5.2z" stroke-linejoin="round" /></svg>';
+  const ICON_GRID =
+    '<svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3" y="3" width="4.8" height="4.8" rx="1.2" /><rect x="10.2" y="3" width="4.8" height="4.8" rx="1.2" /><rect x="3" y="10.2" width="4.8" height="4.8" rx="1.2" /><rect x="10.2" y="10.2" width="4.8" height="4.8" rx="1.2" /></svg>';
+  const ICON_LOCK =
+    '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1.6" /><path d="M5.5 7V5.3a2.5 2.5 0 0 1 5 0V7" /></svg>';
+  const ICON_CHEVRON =
+    '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5" stroke-linecap="round" stroke-linejoin="round" /></svg>';
+  const ICON_DRIVE =
+    '<svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2.5" y="4" width="13" height="10" rx="2.4" /><path d="M2.5 10.8h13" /><circle cx="12.5" cy="12.4" r="0.8" fill="currentColor" stroke="none" /></svg>';
+  const ICON_REFRESH =
+    '<svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M14.5 9a5.5 5.5 0 1 1-1.4-3.7" stroke-linecap="round" /><path d="M14.5 3.5v2.7h-2.7" stroke-linecap="round" stroke-linejoin="round" /></svg>';
+
+  // =========================================================================
+  // 主题与顶部滑动胶囊指示器
+  // =========================================================================
   function resolveEffectiveTheme(mode) {
     if (mode === "light" || mode === "dark") return mode;
     const prefersDark =
@@ -112,23 +181,34 @@
     return prefersDark ? "dark" : "light";
   }
 
-  const SUN_ICON_SVG =
-    '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10" cy="10" r="3.5" /><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" stroke-linecap="round" /></svg>';
-  const MOON_ICON_SVG =
-    '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M15.8 12.6A6.5 6.5 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4z" stroke-linejoin="round" /></svg>';
-  const CHEVRON_RIGHT_SVG =
-    '<svg class="row-chevron" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5" stroke-linecap="round" stroke-linejoin="round" /></svg>';
-
   function applyTheme(mode) {
     const effective = resolveEffectiveTheme(mode);
     document.documentElement.setAttribute("data-theme", effective);
-    const label = document.getElementById("theme-toggle-label");
     const iconWrap = document.getElementById("theme-icon-wrap");
-    if (label) {
-      label.textContent = effective === "dark" ? "深色主题" : "浅色主题";
-    }
     if (iconWrap) {
-      iconWrap.innerHTML = effective === "dark" ? MOON_ICON_SVG : SUN_ICON_SVG;
+      iconWrap.innerHTML = effective === "dark" ? ICON_MOON : ICON_SUN;
+    }
+    postCommand({ type: "sync_window_theme", effective });
+  }
+
+  function updatePillIndicator(instant) {
+    const nav = document.getElementById("pill-nav");
+    const indicator = document.getElementById("pill-nav-indicator");
+    const activeBtn = nav && nav.querySelector(".pill-tab.active");
+    if (!nav || !indicator || !activeBtn) return;
+
+    if (instant) {
+      indicator.classList.add("no-anim");
+    }
+    const navRect = nav.getBoundingClientRect();
+    const btnRect = activeBtn.getBoundingClientRect();
+    const offsetX = btnRect.left - navRect.left - 4;
+    indicator.style.width = `${btnRect.width}px`;
+    indicator.style.transform = `translateX(${offsetX}px)`;
+    if (instant) {
+      // 强制一次回流后恢复后续切换动画
+      void indicator.offsetWidth;
+      indicator.classList.remove("no-anim");
     }
   }
 
@@ -138,20 +218,28 @@
       postCommand({ type: "cancel_scan" });
     }
     state.activeTab = tab;
+    document.documentElement.setAttribute("data-tab", tab);
 
-    document.querySelectorAll(".nav-item").forEach((btn) => {
+    document.querySelectorAll(".pill-tab").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.tab === tab);
     });
     document.querySelectorAll(".panel").forEach((panel) => {
       panel.classList.toggle("active", panel.dataset.panel === tab);
     });
 
+    updatePillIndicator(false);
+
     if (tab === "diagnostics") {
       postCommand({ type: "load_diagnostics" });
+    } else if (tab === "analyze" && state.analyzeView && state.analyzeSubView === "treemap") {
+      requestAnimationFrame(() => layoutTreemapInStage());
     }
     renderSelectionActionBar();
   }
 
+  // =========================================================================
+  // 报错、提示与扫描进度
+  // =========================================================================
   function renderBanners(scope) {
     const errSlot = document.getElementById(`${scope}-error-slot`);
     if (errSlot) {
@@ -161,7 +249,7 @@
           <div class="banner banner-error" role="alert">
             <div class="banner-text"><strong>错误：</strong>${escapeHtml(errMsg)}</div>
             <div class="banner-actions">
-              <button class="btn btn-xs btn-secondary" type="button" data-copy-error="${scope}">复制报错</button>
+              <button class="btn btn-xs btn-subtle" type="button" data-copy-error="${scope}">复制报错</button>
               <button class="btn btn-xs btn-ghost" type="button" data-dismiss-error="${scope}">关闭</button>
             </div>
           </div>`;
@@ -190,14 +278,16 @@
 
   function renderScanControls(scope) {
     const isRunning = state.scanningScope === scope;
-    const startBtn = document.getElementById(`btn-${scope}-start`);
-    const stopBtn = document.getElementById(`btn-${scope}-stop`);
+    const anyRunning = Boolean(state.scanningScope);
+    document
+      .querySelectorAll("[data-start-analyze], [data-start-clean], [data-start-purge], [data-rescan-scope]")
+      .forEach((el) => {
+        el.disabled = anyRunning;
+      });
+
     const progSlot = document.getElementById(`${scope}-progress-slot`);
-
-    if (startBtn) startBtn.disabled = Boolean(state.scanningScope);
-    if (stopBtn) stopBtn.classList.toggle("hidden", !isRunning);
-
     if (!progSlot) return;
+
     if (!isRunning) {
       progSlot.classList.add("hidden");
       progSlot.innerHTML = "";
@@ -205,286 +295,1014 @@
     }
 
     progSlot.classList.remove("hidden");
-    let detail = "正在并发扫描文件树，绝不修改任何文件…";
+    let detail = "正在只读并发扫描，绝不修改任何文件…";
     if (scope === "analyze" && state.analyzeProgress) {
       const p = state.analyzeProgress;
-      detail = `已扫描 ${p.scanned_files.toLocaleString()} 个文件 · ${p.scanned_dirs.toLocaleString()} 个目录 · 物理占用 ${formatBytes(p.total_physical_bytes)}`;
+      detail = `已扫描 ${p.scanned_files.toLocaleString()} 个文件 · ${p.scanned_dirs.toLocaleString()} 个目录 · 本地物理占用 ${formatBytes(p.total_physical_bytes)}`;
     } else if (scope === "purge") {
-      detail = "正在按项目特征扫描构建产物，自动跳过白名单与符号链接…";
+      detail = "正在按项目标志文件扫描构建产物，自动跳过白名单与符号链接…";
     } else if (scope === "clean") {
-      detail = "正在只读预演旧安装包与安全用户级缓存…";
+      detail = "正在只读预演旧安装包与明确安全的用户级缓存…";
     }
 
     progSlot.innerHTML = `
       <div class="progress-strip">
         <div class="progress-row">
-          <span>${escapeHtml(detail)}</span>
-          <span class="badge badge-safe">扫描中</span>
+          <span class="num">${escapeHtml(detail)}</span>
+          <button class="btn btn-xs btn-danger-soft" type="button" data-stop-scan="1">立即停止</button>
         </div>
         <div class="progress-track"><div class="progress-bar-indeterminate"></div></div>
+      </div>`;
+  }
+
+  // =========================================================================
+  // 原创极地精密圆盘 SVG（带 24 道精密刻度线 + 光学高亮弧端，拒绝扁平进度条感）
+  // =========================================================================
+  function buildGlacierDialSvg(percent, sizePx, strokeWidth, showTicks) {
+    const pct = Math.max(0, Math.min(100, Number(percent) || 0));
+    const pad = showTicks ? 12 : 8;
+    const r = (sizePx - strokeWidth * 2 - pad * 2) / 2;
+    const cx = sizePx / 2;
+    const cy = sizePx / 2;
+    const circum = 2 * Math.PI * r;
+    const dashOffset = circum * (1 - pct / 100);
+    const outerR = r + (showTicks ? 9 : 6);
+    const innerR = r - (showTicks ? 8 : 6);
+
+    let ticksHtml = "";
+    if (showTicks) {
+      const count = 36;
+      const parts = [];
+      for (let i = 0; i < count; i += 1) {
+        const deg = (i * 360) / count;
+        const rad = ((deg - 90) * Math.PI) / 180;
+        const isMajor = i % 3 === 0;
+        const r1 = outerR - (isMajor ? 4 : 2);
+        const r2 = outerR + (isMajor ? 2 : 0.5);
+        const x1 = cx + Math.cos(rad) * r1;
+        const y1 = cy + Math.sin(rad) * r1;
+        const x2 = cx + Math.cos(rad) * r2;
+        const y2 = cy + Math.sin(rad) * r2;
+        const lit = (i / count) * 100 <= pct;
+        parts.push(
+          `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${
+            lit ? "var(--accent)" : "var(--border-strong)"
+          }" stroke-opacity="${lit ? (isMajor ? "0.85" : "0.45") : isMajor ? "0.5" : "0.24"}" stroke-width="${isMajor ? 1.5 : 1}" stroke-linecap="round" />`,
+        );
+      }
+      ticksHtml = parts.join("");
+    }
+
+    const endRad = (((pct / 100) * 360 - 90) * Math.PI) / 180;
+    const tipX = cx + Math.cos(endRad) * r;
+    const tipY = cy + Math.sin(endRad) * r;
+    const tipDot =
+      pct > 2 && pct < 100 && showTicks
+        ? `<circle cx="${tipX.toFixed(1)}" cy="${tipY.toFixed(1)}" r="${(strokeWidth * 0.55).toFixed(1)}" fill="#e0f2fe" />`
+        : "";
+
+    return `
+      <svg class="glacier-dial-svg" viewBox="0 0 ${sizePx} ${sizePx}" width="${sizePx}" height="${sizePx}" aria-hidden="true">
+        <defs>
+          <linearGradient id="glacierArcGrad-${sizePx}-${showTicks ? 1 : 0}" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#bae6fd" />
+            <stop offset="48%" stop-color="#38bdf8" />
+            <stop offset="100%" stop-color="#0284c7" />
+          </linearGradient>
+        </defs>
+        ${ticksHtml}
+        <circle cx="${cx}" cy="${cy}" r="${innerR}" fill="none" stroke="var(--border-hairline)" stroke-width="1" />
+        <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--surface-card-strong)" stroke-width="${strokeWidth}" />
+        <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="url(#glacierArcGrad-${sizePx}-${showTicks ? 1 : 0})" stroke-width="${strokeWidth}"
+          stroke-linecap="round"
+          stroke-dasharray="${circum.toFixed(2)}"
+          stroke-dashoffset="${dashOffset.toFixed(2)}"
+          transform="rotate(-90 ${cx} ${cy})" />
+        ${tipDot}
+      </svg>`;
+  }
+
+  function findActiveVolumeForPath(targetPath) {
+    if (!state.volumes.length) return null;
+    const norm = String(targetPath || "").toLowerCase();
+    // 优先匹配最长挂载前缀，避免 C:\ 以外匹配错盘
+    let best = null;
+    for (const v of state.volumes) {
+      const mp = String(v.mount_point || "").toLowerCase();
+      if (mp && norm.startsWith(mp)) {
+        if (!best || mp.length > String(best.mount_point || "").length) {
+          best = v;
+        }
+      }
+    }
+    return best || state.volumes.find((v) => v.is_system) || state.volumes[0];
+  }
+
+  // =========================================================================
+  // 1. 磁盘分析视图（启动实时磁盘卷总览 + 扫描后交互式矩形树图）
+  // =========================================================================
+  function getAnalyzeTargetPath() {
+    const input = document.getElementById("analyze-path-input");
+    return (input && input.value.trim()) || state.homeDir || "";
+  }
+
+  function setAnalyzeTargetPath(path) {
+    const input = document.getElementById("analyze-path-input");
+    if (input) input.value = path;
+  }
+
+  function renderAnalyzeHero() {
+    const container = document.getElementById("analyze-content");
+    if (!container) return;
+
+    const currentPath = getAnalyzeTargetPath();
+    const activeVol = findActiveVolumeForPath(currentPath);
+    const usedPct =
+      activeVol && activeVol.total_bytes > 0
+        ? Math.round((activeVol.used_bytes / activeVol.total_bytes) * 100)
+        : 0;
+
+    const orbInner = activeVol
+      ? `<div class="glacier-orb-center">
+           <span class="glacier-orb-pct num">${usedPct}%</span>
+           <span class="glacier-orb-caption num">余 ${formatBytes(activeVol.available_bytes)}</span>
+         </div>`
+      : `<div class="glacier-orb-center">
+           <img class="glacier-orb-logo" src="./logo.png" width="66" height="66" alt="" />
+         </div>`;
+
+    const headline = "透视磁盘真实物理占用";
+    const subline =
+      "只读并发扫描 · 硬链接自动去重 · 绝不触发云盘占位文件下载";
+
+    const volumesHtml =
+      state.volumes.length > 0
+        ? `<div class="volumes-row">
+            ${state.volumes
+              .map((vol) => {
+                const pct =
+                  vol.total_bytes > 0
+                    ? Math.min(100, Math.round((vol.used_bytes / vol.total_bytes) * 100))
+                    : 0;
+                const isSelected = activeVol && vol.mount_point === activeVol.mount_point;
+                return `
+                  <button type="button" class="volume-card ${isSelected ? "selected" : ""}" data-analyze-pick-path="${escapeHtml(vol.mount_point)}">
+                    <div class="volume-top">
+                      <span class="volume-name">${ICON_DRIVE}<span>${escapeHtml(vol.name)}</span></span>
+                      <span class="volume-free num">${isSelected ? "当前卷 · " : ""}余 ${formatBytes(vol.available_bytes)}</span>
+                    </div>
+                    <div class="volume-bar-track"><div class="volume-bar-fill" style="width:${pct}%"></div></div>
+                    <div class="volume-meta num">
+                      <span>已用 ${formatBytes(vol.used_bytes)}</span>
+                      <span>${pct}% · 共 ${formatBytes(vol.total_bytes)}</span>
+                    </div>
+                  </button>`;
+              })
+              .join("")}
+          </div>`
+        : "";
+
+    const quickPillsHtml =
+      state.quickTargets.length > 0
+        ? `<div class="quick-pills">
+            ${state.quickTargets
+              .map((qt) => {
+                const active = currentPath === qt.path;
+                return `<button type="button" class="chip-pill ${active ? "active" : ""}" data-analyze-pick-path="${escapeHtml(qt.path)}">${escapeHtml(qt.label)}</button>`;
+              })
+              .join("")}
+            <button type="button" class="chip-pill" data-open-picker="analyze-path-input">选择其他目录…</button>
+          </div>`
+        : `<div class="quick-pills">
+            <button type="button" class="chip-pill" data-open-picker="analyze-path-input">选择要分析的目录…</button>
+          </div>`;
+
+    const isScanning = Boolean(state.scanningScope);
+
+    container.innerHTML = `
+      <div class="hero-stage">
+        <div class="glacier-orb">
+          <div class="glacier-orb-glow"></div>
+          ${buildGlacierDialSvg(activeVol ? usedPct : 64, 168, 7, true)}
+          ${orbInner}
+        </div>
+        <div class="hero-copy">
+          <h1 class="hero-title">${escapeHtml(headline)}</h1>
+          <p class="hero-sub">${escapeHtml(subline)}</p>
+        </div>
+        ${volumesHtml}
+        ${quickPillsHtml}
+        ${
+          currentPath
+            ? `<div class="hero-path-readout mono" title="${escapeHtml(currentPath)}">
+                 <span>目标路径</span>
+                 <span class="hero-path-text">${escapeHtml(currentPath)}</span>
+               </div>`
+            : ""
+        }
+        <div class="hero-cta-row">
+          <button class="btn btn-pill-primary" type="button" data-start-analyze="1" ${isScanning ? "disabled" : ""}>开始分析</button>
+        </div>
       </div>`;
   }
 
   function renderAnalyzeView() {
     const container = document.getElementById("analyze-content");
     const view = state.analyzeView;
-    if (!view) return;
+    if (!container) return;
+    if (!view) {
+      renderAnalyzeHero();
+      return;
+    }
 
     const selectedMap = state.selected.analyze;
+    const hasFooter = selectedMap.size > 0;
+
     const crumbsHtml = view.breadcrumbs
       .map((c, idx) => {
         const isLast = idx === view.breadcrumbs.length - 1;
-        const sep = idx > 0 ? '<span class="crumb-sep">/</span>' : "";
+        const sep = idx > 0 ? '<span class="crumb-sep">›</span>' : "";
         return `${sep}<button type="button" class="crumb-btn ${isLast ? "current" : ""}" data-browse-node="${c.id}">${escapeHtml(c.name)}</button>`;
       })
       .join("");
 
-    const fdaBanner =
+    // 顶栏右侧：清晰纯数值只读容量胶囊（彻底消除"扫描卡在一半"进度条歧义）
+    let volumeMeterHtml = "";
+    if (view.volume_total_bytes && view.volume_total_bytes > 0) {
+      const volPct = Math.min(
+        100,
+        Math.round(((view.volume_used_bytes || 0) / view.volume_total_bytes) * 100),
+      );
+      volumeMeterHtml = `
+        <div class="disk-meter-inline num" title="所在磁盘卷当前容量">
+          <span>已扫描 ${formatBytes(view.total_physical_bytes)}</span>
+          <span class="disk-meter-sep" aria-hidden="true"></span>
+          <span>所在卷已用 ${volPct}%（余 ${formatBytes(view.volume_available_bytes || 0)}）</span>
+        </div>`;
+    } else {
+      volumeMeterHtml = `<div class="disk-meter-inline num">已扫描 ${formatBytes(view.total_physical_bytes)} · ${view.duration_ms} ms</div>`;
+    }
+
+    // 预计算与右侧树图严格一致的颜色映射（node.id -> tile color CSS var）
+    const treemapItems = buildTreemapItems(view);
+    const tileColorById = new Map();
+    for (const item of treemapItems) {
+      if (item.kind === "dir") {
+        tileColorById.set(item.id, `var(--tile-${item.colorIndex})`);
+      }
+    }
+
+    const fdaStrip =
       view.access_denied_count > 0
-        ? `<div class="surface-card">
-            <div class="card-head">
-              <div>
-                <h2 class="card-title">有 ${view.access_denied_count} 处路径因权限受限已安全跳过</h2>
-                <p class="card-sub">${
-                  state.os === "macos"
-                    ? "受 macOS 隐私保护限制的目录未计入 0 字节误报；如需完整扫描可授权「完全磁盘访问权限」。"
-                    : "需管理员权限的系统目录已自动跳过，绝不强行提权或崩溃。"
-                }</p>
-              </div>
-              ${
-                state.os === "macos"
-                  ? '<button class="btn btn-secondary btn-sm" type="button" data-open-fda="1">打开系统权限设置</button>'
-                  : ""
-              }
-            </div>
+        ? `<div class="fda-inline-strip">
+            <span>有 ${view.access_denied_count} 处路径因系统权限受限已安全跳过（未计为 0 字节）。</span>
+            ${
+              state.os === "macos"
+                ? '<button class="btn btn-xs btn-subtle" type="button" data-open-fda="1">前往授权</button>'
+                : ""
+            }
           </div>`
         : "";
 
-    const childRows =
+    // 左侧圆盘仪表：在扫描根目录且有卷容量时显示“占所在卷比例”，下钻子目录后显示“占本次扫描比例”
+    const isAtRoot = view.current_node_id === 0;
+    let ringPct = 100;
+    let ringCaption = "占扫描总计";
+    if (isAtRoot && view.volume_total_bytes && view.volume_total_bytes > 0) {
+      ringPct = Math.min(100, Math.round((view.current_physical_bytes / view.volume_total_bytes) * 100));
+      ringCaption = "占磁盘总容量";
+    } else if (view.total_physical_bytes > 0) {
+      ringPct = Math.min(100, Math.round((view.current_physical_bytes / view.total_physical_bytes) * 100));
+      ringCaption = "占扫描总计";
+    }
+
+    const railRowsHtml =
       view.children.length === 0
-        ? '<p class="card-sub">当前目录下没有更深层子目录。</p>'
+        ? '<p class="rail-summary-sub" style="padding:12px 6px;">当前目录下没有更深层子目录，可切换右侧查看大文件。</p>'
         : view.children
             .map((child) => {
               const isProtected = Boolean(child.is_protected);
-              const checked = !isProtected && selectedMap.has(child.path) ? "checked" : "";
-              const disabledAttr = isProtected
-                ? 'disabled title="命中防误删保护规则，禁止删除"'
-                : "";
-              const pct = Math.max(0, Math.min(100, child.share_percent));
-              const protectedTag = isProtected
-                ? '<span class="badge-protected">受保护</span>'
-                : "";
-              return `
-                <div class="data-row ${isProtected ? "row-protected" : ""}">
-                  <input class="row-checkbox" type="checkbox" ${checked} ${disabledAttr}
+              const isSelected = !isProtected && selectedMap.has(child.path);
+              const checkedAttr = isSelected ? "checked" : "";
+              const swatchColor = tileColorById.get(child.id) || "var(--tile-other)";
+              const leadingControl = isProtected
+                ? `<span class="rail-lock-slot" title="命中防误删保护规则，禁止删除">${ICON_LOCK}</span>`
+                : `<input class="mint-check row-checkbox" type="checkbox" ${checkedAttr}
                     data-select-scope="analyze"
                     data-path="${escapeHtml(child.path)}"
-                    data-size="${child.physical_bytes}" />
-                  <div class="row-main">
-                    <div class="row-title-line">
-                      <button type="button" class="row-name-link" data-browse-node="${child.id}" title="点击下钻查看下级目录">${escapeHtml(child.name)}/${CHEVRON_RIGHT_SVG}</button>
-                      <span class="badge badge-neutral">${child.file_count.toLocaleString()} 个文件</span>
-                      ${protectedTag}
-                    </div>
-                    <div class="bar-track"><div class="bar-fill" style="width:${pct.toFixed(1)}%"></div></div>
-                  </div>
-                  <div class="row-size mono">
-                    ${formatBytes(child.physical_bytes)}
-                    <span class="row-pct">${pct.toFixed(1)}%</span>
-                  </div>
-                  <div class="row-actions">
-                    <button class="btn btn-xs btn-ghost" type="button" data-reveal-path="${escapeHtml(child.path)}">定位</button>
-                    ${
-                      isProtected
-                        ? ""
-                        : `<button class="btn btn-xs btn-ghost" type="button" data-whitelist-path="${escapeHtml(child.path)}">白名单</button>`
-                    }
-                  </div>
-                </div>`;
-            })
-            .join("");
-
-    const topFileRows =
-      view.top_files.length === 0
-        ? '<p class="card-sub">未发现可计入物理占用的文件。</p>'
-        : view.top_files
-            .slice(0, 50)
-            .map((file) => {
-              const checked = selectedMap.has(file.path) ? "checked" : "";
+                    data-size="${child.physical_bytes}" />`;
               return `
-                <div class="data-row">
-                  <input class="row-checkbox" type="checkbox" ${checked}
-                    data-select-scope="analyze"
-                    data-path="${escapeHtml(file.path)}"
-                    data-size="${file.physical_bytes}" />
-                  <div class="row-main">
-                    <div class="row-name mono" title="${escapeHtml(file.path)}">${escapeHtml(file.path)}</div>
-                    <div class="row-sub">逻辑大小 ${formatBytes(file.logical_bytes)}</div>
+                <div class="rail-row ${isSelected ? "is-selected" : ""}" data-hover-id="${child.id}" data-row-browse="${child.id}">
+                  ${leadingControl}
+                  <div class="rail-row-info">
+                    <div class="rail-row-name">
+                      <span class="rail-swatch" style="background:${swatchColor};" aria-hidden="true"></span>
+                      <span class="rail-row-name-text" title="${escapeHtml(child.path)}">${escapeHtml(child.name)}</span>
+                    </div>
+                    <span class="rail-row-size num">${formatBytes(child.physical_bytes)} · ${child.share_percent.toFixed(1)}%</span>
                   </div>
-                  <div class="row-size mono">${formatBytes(file.physical_bytes)}</div>
-                  <div class="row-actions">
-                    <button class="btn btn-xs btn-ghost" type="button" data-reveal-path="${escapeHtml(file.path)}">定位</button>
-                    <button class="btn btn-xs btn-ghost" type="button" data-whitelist-path="${escapeHtml(file.path)}">白名单</button>
+                  <div class="rail-row-right">
+                    <button class="rail-reveal-btn" type="button" data-reveal-path="${escapeHtml(child.path)}" title="在文件管理器中定位">定位</button>
+                    ${ICON_CHEVRON}
                   </div>
                 </div>`;
             })
             .join("");
 
-    const skippedTotal = view.cloud_placeholder_count + view.skipped_symlinks;
+    const rightStageHtml =
+      state.analyzeSubView === "topfiles"
+        ? renderTopFilesPaneHtml(view, selectedMap)
+        : '<div class="treemap-stage" id="analyze-treemap-stage"></div>';
+
+    const dedupNote =
+      view.hardlink_dedup_count > 0
+        ? `硬链接去重 ${view.hardlink_dedup_count.toLocaleString()}`
+        : `耗时 ${view.duration_ms} ms`;
+
     container.innerHTML = `
-      <div class="metrics-grid">
-        <div class="metric-tile">
-          <span class="metric-label">本地物理占用</span>
-          <span class="metric-value metric-value-primary mono">${formatBytes(view.total_physical_bytes)}</span>
-          <span class="metric-sub">逻辑大小 ${formatBytes(view.total_logical_bytes)}</span>
-        </div>
-        <div class="metric-tile">
-          <span class="metric-label">扫描对象</span>
-          <span class="metric-value mono">${view.total_files.toLocaleString()}</span>
-          <span class="metric-sub">${view.total_dirs.toLocaleString()} 个目录 · 耗时 ${view.duration_ms} ms</span>
-        </div>
-        <div class="metric-tile">
-          <span class="metric-label">硬链接去重</span>
-          <span class="metric-value ${view.hardlink_dedup_count === 0 ? "metric-value-muted" : ""} mono">${view.hardlink_dedup_count.toLocaleString()}</span>
-          <span class="metric-sub">避免同一数据重复统计</span>
-        </div>
-        <div class="metric-tile">
-          <span class="metric-label">安全隔离跳过</span>
-          <span class="metric-value ${skippedTotal === 0 ? "metric-value-muted" : ""} mono">${skippedTotal.toLocaleString()}</span>
-          <span class="metric-sub">云端占位 ${view.cloud_placeholder_count} · 符号链接 ${view.skipped_symlinks}</span>
-        </div>
-      </div>
-
-      ${fdaBanner}
-
-      <section class="surface-card">
-        <div class="card-head">
+      <div class="analyze-workspace ${hasFooter ? "has-footer" : ""}">
+        <div class="analyze-topbar">
           <div class="breadcrumbs">${crumbsHtml}</div>
-          <span class="card-sub mono">当前层 ${formatBytes(view.current_physical_bytes)} · 共 ${view.total_children_count} 个子目录</span>
+          <div class="analyze-topbar-right">
+            ${volumeMeterHtml}
+            <div class="seg-switch" role="tablist" aria-label="视图切换">
+              <button class="seg-switch-btn ${state.analyzeSubView === "treemap" ? "active" : ""}" type="button" data-analyze-subview="treemap">空间树图</button>
+              <button class="seg-switch-btn ${state.analyzeSubView === "topfiles" ? "active" : ""}" type="button" data-analyze-subview="topfiles">Top 大文件</button>
+            </div>
+            <button class="btn btn-xs btn-subtle" type="button" data-analyze-reset="1">切换目录</button>
+            <button class="icon-circle-btn" type="button" data-start-analyze="1" title="重新扫描当前目录" aria-label="重新扫描">
+              ${ICON_REFRESH}
+            </button>
+          </div>
         </div>
-        <div class="data-list">${childRows}</div>
-      </section>
 
-      <section class="surface-card">
-        <div class="card-head">
-          <h2 class="card-title">Top 大文件排行（前 ${Math.min(50, view.top_files.length)} 项）</h2>
-          <span class="card-sub">勾选后默认移入${escapeHtml(state.trashLabel)}</span>
+        ${fdaStrip}
+
+        <div class="analyze-split">
+          <aside class="analyze-rail" aria-label="当前目录结构">
+            <div class="rail-summary">
+              <div class="rail-ring-wrap">
+                ${buildGlacierDialSvg(ringPct, 78, 4.5, false)}
+                <div class="rail-ring-center num">${ringPct}%</div>
+              </div>
+              <div class="rail-summary-primary num">${formatBytes(view.current_physical_bytes)} · ${escapeHtml(ringCaption)}</div>
+              <div class="rail-summary-sub num">${view.current_file_count.toLocaleString()} 个文件 · ${escapeHtml(dedupNote)}</div>
+            </div>
+            <div class="rail-heading">
+              <span>当前目录</span>
+              <span class="num">按物理占用</span>
+            </div>
+            <div class="rail-list" id="analyze-rail-list">${railRowsHtml}</div>
+            <div class="rail-foot-hint">
+              <span>点击目录或色块下钻</span>
+              <span>勾选进${escapeHtml(state.trashLabel)}</span>
+            </div>
+          </aside>
+
+          ${rightStageHtml}
         </div>
-        <div class="data-list">${topFileRows}</div>
-      </section>`;
+      </div>`;
+
+    if (state.analyzeSubView === "treemap") {
+      attachTreemapObserver();
+      layoutTreemapInStage();
+    } else {
+      detachTreemapObserver();
+    }
   }
 
-  function renderCandidatePanel(scope, report, emptyTitle, emptyDesc) {
-    const container = document.getElementById(`${scope}-content`);
-    if (!report) return;
-
-    const selectedMap = state.selected[scope];
-    if (report.candidates.length === 0) {
-      container.innerHTML = `
-        <div class="empty-state">
-          <h2 class="empty-title">${escapeHtml(emptyTitle)}</h2>
-          <p class="empty-desc">${escapeHtml(emptyDesc)}${
-            report.protected_skipped.length > 0
-              ? `（已按白名单/安全规则跳过 ${report.protected_skipped.length} 项受保护路径）`
-              : ""
-          }</p>
+  function renderTopFilesPaneHtml(view, selectedMap) {
+    if (!view.top_files || view.top_files.length === 0) {
+      return `
+        <div class="topfiles-pane">
+          <div class="hero-stage" style="padding:40px 24px;">
+            <p class="hero-sub">当前目录未发现可计入物理占用的文件。</p>
+          </div>
         </div>`;
-      return;
     }
-
-    const rowsHtml = report.candidates
-      .map((item) => {
-        const checked = selectedMap.has(item.path) ? "checked" : "";
-        const badgeClass =
-          item.risk === "safe"
-            ? "badge-safe"
-            : item.risk === "caution"
-              ? "badge-caution"
-              : "badge-review";
-        const badgeText =
-          item.risk === "safe" ? "安全可清" : item.risk === "caution" ? "高关注" : "需人工核对";
-
+    const rows = view.top_files
+      .slice(0, 60)
+      .map((file) => {
+        const checked = selectedMap.has(file.path) ? "checked" : "";
         return `
-          <div class="data-row">
-            <input class="row-checkbox" type="checkbox" ${checked}
-              data-select-scope="${scope}"
-              data-path="${escapeHtml(item.path)}"
-              data-size="${item.size_bytes}" />
-            <div class="row-main">
-              <div class="row-title-line">
-                <span class="badge ${badgeClass}">${badgeText}</span>
-                <span class="row-name mono" title="${escapeHtml(item.path)}">${escapeHtml(item.path)}</span>
-              </div>
-              <div class="row-sub">${escapeHtml(item.reason)}</div>
+          <div class="topfile-row">
+            <input class="mint-check row-checkbox" type="checkbox" ${checked}
+              data-select-scope="analyze"
+              data-path="${escapeHtml(file.path)}"
+              data-size="${file.physical_bytes}" />
+            <div class="topfile-main">
+              <span class="topfile-name" title="${escapeHtml(file.path)}">${escapeHtml(baseName(file.path))}</span>
+              <span class="topfile-path mono" title="${escapeHtml(file.path)}">${escapeHtml(shortenPath(parentDir(file.path)))}</span>
             </div>
-            <div class="row-size mono">${formatBytes(item.size_bytes)}</div>
-            <div class="row-actions">
-              <button class="btn btn-xs btn-ghost" type="button" data-reveal-path="${escapeHtml(item.path)}">定位</button>
-              <button class="btn btn-xs btn-ghost" type="button" data-whitelist-path="${escapeHtml(item.path)}">白名单</button>
+            <span class="check-row-size num">${formatBytes(file.physical_bytes)}</span>
+            <div class="row-hover-actions">
+              <button class="btn btn-xs btn-ghost" type="button" data-reveal-path="${escapeHtml(file.path)}">定位</button>
+              <button class="btn btn-xs btn-ghost" type="button" data-whitelist-path="${escapeHtml(file.path)}">白名单</button>
             </div>
           </div>`;
       })
       .join("");
-
-    const defaultCount = report.candidates.filter((c) => c.default_selected).length;
-    const defaultBytes = report.candidates
-      .filter((c) => c.default_selected)
-      .reduce((sum, c) => sum + (Number(c.size_bytes) || 0), 0);
-    const totalBytes = report.candidates.reduce(
-      (sum, c) => sum + (Number(c.size_bytes) || 0),
-      0,
-    );
-
-    container.innerHTML = `
-      <div class="metrics-grid">
-        <div class="metric-tile">
-          <span class="metric-label">总可释放空间</span>
-          <span class="metric-value metric-value-primary mono">${formatBytes(totalBytes)}</span>
-          <span class="metric-sub">均已通过防误删安全校验</span>
-        </div>
-        <div class="metric-tile">
-          <span class="metric-label">默认推荐勾选</span>
-          <span class="metric-value mono">${formatBytes(defaultBytes)}</span>
-          <span class="metric-sub">共 ${defaultCount} 项安全项 · 其余需手动核对</span>
-        </div>
-        <div class="metric-tile">
-          <span class="metric-label">发现候选项</span>
-          <span class="metric-value mono">${report.candidates.length}</span>
-          <span class="metric-sub">耗时 ${report.duration_ms} ms</span>
-        </div>
-        <div class="metric-tile">
-          <span class="metric-label">受保护已跳过</span>
-          <span class="metric-value ${report.protected_skipped.length === 0 ? "metric-value-muted" : ""} mono">${report.protected_skipped.length}</span>
-          <span class="metric-sub">白名单与高危区双层拦截</span>
-        </div>
-      </div>
-
-      <section class="surface-card">
-        <div class="list-toolbar">
-          <h2 class="card-title">预演清单（按体积降序）</h2>
-          <div class="list-toolbar-actions">
-            <button class="seg-btn" type="button" data-select-safe="${scope}">仅选安全项</button>
-            <button class="seg-btn" type="button" data-select-all="${scope}">全选</button>
-            <button class="seg-btn" type="button" data-select-none="${scope}">全不选</button>
-          </div>
-        </div>
-        <div class="data-list">${rowsHtml}</div>
-      </section>`;
+    return `<div class="topfiles-pane">${rows}</div>`;
   }
 
+  // =========================================================================
+  // Squarified Treemap 算法（Bruls-Huizing-van Wijk，自适应高宽比不拉条）
+  // =========================================================================
+  function detachTreemapObserver() {
+    if (state.treemapObserver) {
+      state.treemapObserver.disconnect();
+      state.treemapObserver = null;
+    }
+  }
+
+  function attachTreemapObserver() {
+    detachTreemapObserver();
+    const stage = document.getElementById("analyze-treemap-stage");
+    if (!stage || typeof ResizeObserver === "undefined") return;
+    state.treemapObserver = new ResizeObserver(() => {
+      layoutTreemapInStage();
+    });
+    state.treemapObserver.observe(stage);
+  }
+
+  function buildTreemapItems(view) {
+    const rawChildren = (view.children || []).filter((c) => c.physical_bytes > 0);
+    if (rawChildren.length === 0) return [];
+
+    const totalBytes = rawChildren.reduce((s, c) => s + c.physical_bytes, 0);
+    const directBytes = Math.max(0, (view.current_physical_bytes || 0) - totalBytes);
+
+    const primary = [];
+    const remainder = [];
+
+    for (let i = 0; i < rawChildren.length; i += 1) {
+      const c = rawChildren[i];
+      const share = totalBytes > 0 ? c.physical_bytes / totalBytes : 0;
+      if (primary.length < 10 && (share >= 0.022 || primary.length < 2)) {
+        primary.push({
+          kind: "dir",
+          id: c.id,
+          name: c.name,
+          path: c.path,
+          bytes: c.physical_bytes,
+          share: c.share_percent,
+          isProtected: Boolean(c.is_protected),
+          colorIndex: i % 8,
+        });
+      } else {
+        remainder.push(c);
+      }
+    }
+
+    if (remainder.length > 0) {
+      const remBytes = remainder.reduce((s, c) => s + c.physical_bytes, 0);
+      const remShare =
+        view.current_physical_bytes > 0 ? (remBytes / view.current_physical_bytes) * 100 : 0;
+      primary.push({
+        kind: "other",
+        id: -1,
+        name: `其余 ${remainder.length} 个目录`,
+        path: "",
+        bytes: remBytes,
+        share: remShare,
+        isProtected: false,
+        colorIndex: -1,
+      });
+    }
+
+    if (directBytes > 0 && directBytes / Math.max(1, view.current_physical_bytes) >= 0.025) {
+      primary.push({
+        kind: "files",
+        id: -2,
+        name: "当前层散落文件",
+        path: "",
+        bytes: directBytes,
+        share: (directBytes / Math.max(1, view.current_physical_bytes)) * 100,
+        isProtected: false,
+        colorIndex: 7,
+      });
+    }
+
+    // 防止极度倾斜目录（如某项占 99.9%）把次要合并块压成不可见的 0 像素缝
+    const sumW = primary.reduce((s, it) => s + it.bytes, 0);
+    const floorW = sumW * 0.025;
+    return primary
+      .map((it) => ({
+        ...it,
+        layoutWeight: it.bytes > 0 ? Math.max(it.bytes, floorW) : 0,
+      }))
+      .sort((a, b) => b.layoutWeight - a.layoutWeight);
+  }
+
+  function squarifyLayout(items, x, y, w, h) {
+    const rects = [];
+    if (!items.length || w <= 2 || h <= 2) return rects;
+
+    const totalWeight = items.reduce((s, it) => s + it.layoutWeight, 0);
+    if (totalWeight <= 0) return rects;
+
+    const totalArea = w * h;
+    const scaled = items.map((it) => ({
+      item: it,
+      area: (it.layoutWeight / totalWeight) * totalArea,
+    }));
+
+    let rx = x;
+    let ry = y;
+    let rw = w;
+    let rh = h;
+    let idx = 0;
+
+    function worstAspect(row, shortSide) {
+      if (!row.length || shortSide <= 0) return Infinity;
+      let sum = 0;
+      let maxA = 0;
+      let minA = Infinity;
+      for (const r of row) {
+        sum += r.area;
+        if (r.area > maxA) maxA = r.area;
+        if (r.area < minA) minA = r.area;
+      }
+      if (minA <= 0) return Infinity;
+      const s2 = shortSide * shortSide;
+      const sum2 = sum * sum;
+      return Math.max((s2 * maxA) / sum2, sum2 / (s2 * minA));
+    }
+
+    while (idx < scaled.length) {
+      const horizontalStrip = rw >= rh;
+      const shortSide = horizontalStrip ? rh : rw;
+      const row = [scaled[idx]];
+      let curWorst = worstAspect(row, shortSide);
+      idx += 1;
+
+      while (idx < scaled.length) {
+        const nextRow = row.concat(scaled[idx]);
+        const nextWorst = worstAspect(nextRow, shortSide);
+        if (nextWorst <= curWorst) {
+          row.push(scaled[idx]);
+          curWorst = nextWorst;
+          idx += 1;
+        } else {
+          break;
+        }
+      }
+
+      const rowArea = row.reduce((s, r) => s + r.area, 0);
+      if (horizontalStrip) {
+        const stripW = rh > 0 ? rowArea / rh : 0;
+        let curY = ry;
+        for (const r of row) {
+          const itemH = stripW > 0 ? r.area / stripW : 0;
+          rects.push({ item: r.item, x: rx, y: curY, w: stripW, h: itemH });
+          curY += itemH;
+        }
+        rx += stripW;
+        rw = Math.max(0, rw - stripW);
+      } else {
+        const stripH = rw > 0 ? rowArea / rw : 0;
+        let curX = rx;
+        for (const r of row) {
+          const itemW = stripH > 0 ? r.area / stripH : 0;
+          rects.push({ item: r.item, x: curX, y: ry, w: itemW, h: stripH });
+          curX += itemW;
+        }
+        ry += stripH;
+        rh = Math.max(0, rh - stripH);
+      }
+    }
+
+    return rects;
+  }
+
+  function layoutTreemapInStage() {
+    const stage = document.getElementById("analyze-treemap-stage");
+    const view = state.analyzeView;
+    if (!stage || !view) return;
+
+    const width = stage.clientWidth;
+    const height = stage.clientHeight;
+    if (width < 40 || height < 40) return;
+
+    const items = buildTreemapItems(view);
+    if (items.length === 0) {
+      stage.innerHTML = `
+        <div class="hero-stage" style="height:100%;padding:24px;">
+          <p class="hero-sub">当前目录没有更深层子目录，可点击上方「Top 大文件」查看当前目录内的单文件排行。</p>
+        </div>`;
+      return;
+    }
+
+    const gap = 5;
+    const rects = squarifyLayout(items, 0, 0, width, height);
+    const selectedMap = state.selected.analyze;
+
+    stage.innerHTML = rects
+      .map(({ item, x, y, w, h }) => {
+        const tx = Math.round(x + gap / 2);
+        const ty = Math.round(y + gap / 2);
+        const tw = Math.max(24, Math.round(w - gap));
+        const th = Math.max(24, Math.round(h - gap));
+        const isLarge = tw >= 210 && th >= 130;
+        const isCompact = tw < 130 || th < 76;
+        const isNarrow = tw < 96;
+        const isTiny = tw < 72 || th < 46;
+        const bgVar = item.kind === "other" ? "var(--tile-other)" : `var(--tile-${item.colorIndex})`;
+        const isSelected = item.kind === "dir" && !item.isProtected && selectedMap.has(item.path);
+        const iconSvg = item.kind === "other" ? ICON_GRID : ICON_FOLDER;
+        const sizeLabel = isLarge
+          ? `${formatBytes(item.bytes)} · ${item.share.toFixed(1)}%`
+          : formatBytes(item.bytes);
+        const browseAttr =
+          item.kind === "dir"
+            ? `data-tile-browse="${item.id}" data-hover-id="${item.id}"`
+            : item.kind === "files"
+              ? 'data-analyze-subview="topfiles"'
+              : "";
+
+        const checkHtml =
+          item.kind === "dir" && !item.isProtected
+            ? `<input class="mint-check row-checkbox treemap-tile-check" type="checkbox" ${isSelected ? "checked" : ""}
+                 data-select-scope="analyze"
+                 data-path="${escapeHtml(item.path)}"
+                 data-size="${item.bytes}"
+                 title="勾选以移入${escapeHtml(state.trashLabel)}" />`
+            : "";
+
+        const lockHtml =
+          item.kind === "dir" && item.isProtected
+            ? `<span class="treemap-tile-lock" title="命中防误删保护规则">${ICON_LOCK}</span>`
+            : "";
+
+        return `
+          <div class="treemap-tile ${isLarge ? "large" : ""} ${isCompact ? "compact" : ""} ${isNarrow ? "narrow" : ""} ${isTiny ? "tiny" : ""} ${item.kind === "other" ? "is-other" : ""} ${isSelected ? "is-selected" : ""}"
+            ${browseAttr}
+            title="${escapeHtml(item.name)} · ${formatBytes(item.bytes)} (${item.share.toFixed(1)}%)"
+            style="left:${tx}px;top:${ty}px;width:${tw}px;height:${th}px;background-color:${bgVar};">
+            ${checkHtml}
+            ${lockHtml}
+            <div class="treemap-tile-name">${iconSvg}<span>${escapeHtml(item.name)}</span></div>
+            <div class="treemap-tile-size num">${escapeHtml(sizeLabel)}</div>
+          </div>`;
+      })
+      .join("");
+  }
+
+  // =========================================================================
+  // 2 & 3. 智能清理 & 项目清理（居中舞台 + 分组清透核对清单）
+  // =========================================================================
+  function presentCandidate(item, scope) {
+    const shortPath = shortenPath(item.path);
+    if (scope === "purge") {
+      const artifactDir = baseName(item.path);
+      const projDir = baseName(parentDir(item.path));
+      const title = projDir ? `${projDir} / ${artifactDir}` : artifactDir;
+      const parts = String(item.reason || "").split("·");
+      const rawKind = (parts[0] || "构建产物").trim();
+      const shortTag =
+        rawKind
+          .replace(/（.*?）/g, "")
+          .replace(/构建产物|构建缓存|依赖目录/g, "")
+          .trim() || "构建产物";
+      let note = parts.slice(1).join("·").trim();
+      // 精简与组头重复的措辞，并把机械的“0 天前有改动”改为自然中文
+      note = note
+        .replace(/（0 天前有改动[^）]*）/g, "（今日有改动）")
+        .replace(/，默认不勾选/g, "")
+        .replace(/，可安全重建/g, "")
+        .trim();
+      return {
+        title,
+        tag: shortTag,
+        subtitle: note ? `${shortPath} · ${note}` : shortPath,
+      };
+    }
+
+    // 智能清理：旧安装包 vs 安全缓存（分组头已写明默认不勾选，此处只保留关键龄期）
+    if (item.module === "installer") {
+      const fileName = baseName(item.path);
+      const ageMatch = String(item.reason || "").match(/存放已\s*\d+\s*天/);
+      const ageText = ageMatch ? ageMatch[0] : "历史安装包";
+      return {
+        title: fileName,
+        tag: "安装包",
+        subtitle: `${shortenPath(parentDir(item.path))} · ${ageText}`,
+      };
+    }
+
+    const cleanLabel = String(item.reason || baseName(item.path)).replace(/（[^）]*）/g, "").trim();
+    return {
+      title: cleanLabel || baseName(item.path),
+      tag: item.risk === "safe" ? "" : "临时文件",
+      subtitle: shortPath,
+    };
+  }
+
+  function renderCleanHero() {
+    const container = document.getElementById("clean-content");
+    if (!container) return;
+
+    const opts = state.cleanOpts;
+    const isScanning = Boolean(state.scanningScope);
+
+    container.innerHTML = `
+      <div class="hero-stage">
+        <div class="glacier-orb glacier-orb-sm">
+          <div class="glacier-orb-glow"></div>
+          ${buildGlacierDialSvg(78, 126, 4, true)}
+          <div class="glacier-orb-center">
+            <img class="glacier-orb-logo" src="./logo.png" width="66" height="66" alt="" />
+          </div>
+        </div>
+        <div class="hero-copy">
+          <h1 class="hero-title">安全清理缓存与旧安装包</h1>
+          <p class="hero-sub">只读预演、逐项核对，绝不触碰密码与个人文档；确认后移入系统${escapeHtml(state.trashLabel)}。</p>
+        </div>
+        <div class="scope-cards-grid">
+          <button type="button" class="scope-card ${opts.includeCaches ? "active" : ""}" data-toggle-clean-opt="includeCaches">
+            <div class="scope-card-head">
+              <span class="scope-card-title">安全应用缓存</span>
+              <span class="scope-status-mark" aria-hidden="true">✓</span>
+            </div>
+            <span class="scope-card-desc">浏览器网页缓存、npm / pip / Homebrew 等包管理器下载缓存，删除后自动重建。</span>
+            <div class="scope-card-foot">
+              <span>风险等级</span>
+              <span>安全可重建</span>
+            </div>
+          </button>
+
+          <div class="scope-card ${opts.includeInstallers ? "active" : ""}" role="button" tabindex="0" data-toggle-clean-opt="includeInstallers">
+            <div class="scope-card-head">
+              <span class="scope-card-title">下载与桌面旧安装包</span>
+              <span class="scope-status-mark" aria-hidden="true">✓</span>
+            </div>
+            <span class="scope-card-desc">发现长期滞留的 .dmg / .pkg / .exe / .msi 安装程序，默认不勾选待你核对。</span>
+            <div class="scope-card-foot" data-stop-card-toggle="1">
+              <span>存放阈值</span>
+              <label style="display:inline-flex;align-items:center;gap:6px;">
+                <span>超过</span>
+                <input id="clean-days-inline" class="chip-num-inline mono" type="number" min="0" max="3650" value="${opts.installerDays}" />
+                <span>天</span>
+              </label>
+            </div>
+          </div>
+        </div>
+        <div class="hero-cta-row">
+          <button class="btn btn-pill-primary" type="button" data-start-clean="1" ${isScanning ? "disabled" : ""}>扫描可清理项</button>
+        </div>
+      </div>`;
+  }
+
+  function getPurgeTargetPath() {
+    const input = document.getElementById("purge-path-input");
+    return (input && input.value.trim()) || "";
+  }
+
+  function setPurgeTargetPath(path) {
+    const input = document.getElementById("purge-path-input");
+    if (input) input.value = path;
+  }
+
+  function renderPurgeHero() {
+    const container = document.getElementById("purge-content");
+    if (!container) return;
+
+    const opts = state.purgeOpts;
+    const currentPath = getPurgeTargetPath();
+    const isScanning = Boolean(state.scanningScope);
+
+    const xcodePill =
+      state.os === "macos"
+        ? `<button type="button" class="chip-pill ${opts.includeXcode ? "active" : ""}" data-toggle-purge-opt="includeXcode">
+             ${opts.includeXcode ? "✓ " : ""}一并扫描 Xcode DerivedData
+           </button>`
+        : "";
+
+    container.innerHTML = `
+      <div class="hero-stage">
+        <div class="glacier-orb glacier-orb-sm">
+          <div class="glacier-orb-glow"></div>
+          ${buildGlacierDialSvg(72, 126, 4, true)}
+          <div class="glacier-orb-center">
+            <img class="glacier-orb-logo" src="./logo.png" width="66" height="66" alt="" />
+          </div>
+        </div>
+        <div class="hero-copy">
+          <h1 class="hero-title">精准瘦身开发构建产物</h1>
+          <p class="hero-sub">严格核验同级项目标志文件，命中即剪枝且自动保护近期活跃仓库。</p>
+        </div>
+        <div class="scope-cards-grid">
+          <button type="button" class="scope-card active" data-open-picker="purge-path-input">
+            <div class="scope-card-head">
+              <span class="scope-card-title">代码仓库根目录</span>
+              <span class="tag-subtle">点击更换</span>
+            </div>
+            <span class="scope-card-desc mono" title="${escapeHtml(currentPath)}">${escapeHtml(currentPath || "点击选择代码目录")}</span>
+            <div class="scope-card-foot">
+              <span>支持特征</span>
+              <span>Rust · Node · Python · Gradle</span>
+            </div>
+          </button>
+
+          <div class="scope-card active" style="cursor:default;">
+            <div class="scope-card-head">
+              <span class="scope-card-title">活跃项目防误删保护</span>
+              <span class="scope-status-mark" aria-hidden="true">✓</span>
+            </div>
+            <span class="scope-card-desc">保护期内修改过源码的仓库默认不勾选，避免误清正在编译的依赖缓存。</span>
+            <div class="scope-card-foot">
+              <span>活跃保护期</span>
+              <label style="display:inline-flex;align-items:center;gap:6px;">
+                <input id="purge-days-inline" class="chip-num-inline mono" type="number" min="0" max="365" value="${opts.activeDays}" />
+                <span>天内不自动勾选</span>
+              </label>
+            </div>
+          </div>
+        </div>
+        ${xcodePill ? `<div class="quick-pills">${xcodePill}</div>` : ""}
+        <div class="hero-cta-row">
+          <button class="btn btn-pill-primary" type="button" data-start-purge="1" ${isScanning ? "disabled" : ""}>扫描构建产物</button>
+        </div>
+      </div>`;
+  }
+
+  function renderCandidateGroups(scope, report) {
+    const container = document.getElementById(`${scope}-content`);
+    if (!container) return;
+    if (!report) {
+      if (scope === "clean") renderCleanHero();
+      else renderPurgeHero();
+      return;
+    }
+
+    const selectedMap = state.selected[scope];
+    if (report.candidates.length === 0) {
+      const emptyTitle =
+        scope === "clean" ? "没有发现多余的缓存或旧安装包" : "没有发现可清理的构建产物";
+      const emptySub =
+        report.protected_skipped.length > 0
+          ? `你的空间目前很清爽（已按白名单与防误删规则保护跳过 ${report.protected_skipped.length} 项）。`
+          : "当前扫描范围内未发现符合安全规则的冗余文件。";
+      container.innerHTML = `
+        <div class="hero-stage">
+          <div class="glacier-orb">
+            <div class="glacier-orb-glow"></div>
+            ${buildGlacierDialSvg(100, 152, 4)}
+            <div class="glacier-orb-center">
+              <span class="glacier-orb-pct" style="font-size:20px;">已清爽</span>
+              <span class="glacier-orb-caption">耗时 ${report.duration_ms} ms</span>
+            </div>
+          </div>
+          <div class="hero-copy">
+            <h1 class="hero-title">${escapeHtml(emptyTitle)}</h1>
+            <p class="hero-sub">${escapeHtml(emptySub)}</p>
+          </div>
+          <div class="hero-cta-row">
+            <button class="btn btn-subtle" type="button" data-reset-scope="${scope}">返回调整条件</button>
+            <button class="btn btn-pill-primary btn-sm-pill" type="button" data-rescan-scope="${scope}">重新扫描</button>
+          </div>
+        </div>`;
+      return;
+    }
+
+    const totalBytes = report.candidates.reduce((s, c) => s + (Number(c.size_bytes) || 0), 0);
+    const safeItems = report.candidates.filter((c) => c.risk === "safe");
+    const reviewItems = report.candidates.filter((c) => c.risk !== "safe");
+
+    const groups = [];
+    if (scope === "clean") {
+      if (safeItems.length > 0) {
+        groups.push({
+          title: "安全可重建缓存",
+          tone: "safe",
+          note: "删除后应用自动重建，不含密码、书签与登录状态",
+          items: safeItems,
+        });
+      }
+      if (reviewItems.length > 0) {
+        groups.push({
+          title: "需人工核对（旧安装包与临时项）",
+          tone: "warn",
+          note: `默认不勾选，请逐项核对后移入${state.trashLabel}`,
+          items: reviewItems,
+        });
+      }
+    } else {
+      if (safeItems.length > 0) {
+        groups.push({
+          title: "静默项目构建产物",
+          tone: "safe",
+          note: `超过 ${state.purgeOpts.activeDays} 天未改动，可随时重新编译或安装依赖`,
+          items: safeItems,
+        });
+      }
+      if (reviewItems.length > 0) {
+        groups.push({
+          title: "近期活跃项目（默认保护）",
+          tone: "warn",
+          note: "近期修改过源码，默认不勾选，确认后再清理",
+          items: reviewItems,
+        });
+      }
+    }
+
+    const groupsHtml = groups
+      .map((grp) => {
+        const grpBytes = grp.items.reduce((s, c) => s + (Number(c.size_bytes) || 0), 0);
+        const rowsHtml = grp.items
+          .map((item) => {
+            const viewItem = presentCandidate(item, scope);
+            const checked = selectedMap.has(item.path) ? "checked" : "";
+            const tagHtml = viewItem.tag
+              ? `<span class="tag-subtle">${escapeHtml(viewItem.tag)}</span>`
+              : "";
+            return `
+              <div class="check-row">
+                <input class="mint-check row-checkbox" type="checkbox" ${checked}
+                  data-select-scope="${scope}"
+                  data-path="${escapeHtml(item.path)}"
+                  data-size="${item.size_bytes}" />
+                <div class="check-row-body">
+                  <div class="check-row-top">
+                    <span class="check-row-title" title="${escapeHtml(item.path)}">${escapeHtml(viewItem.title)}</span>
+                    ${tagHtml}
+                  </div>
+                  <span class="check-row-path mono" title="${escapeHtml(item.path)}">${escapeHtml(viewItem.subtitle)}</span>
+                </div>
+                <span class="check-row-size num">${formatBytes(item.size_bytes)}</span>
+                <div class="row-hover-actions">
+                  <button class="btn btn-xs btn-ghost" type="button" data-reveal-path="${escapeHtml(item.path)}">定位</button>
+                  <button class="btn btn-xs btn-ghost" type="button" data-whitelist-path="${escapeHtml(item.path)}">白名单</button>
+                </div>
+              </div>`;
+          })
+          .join("");
+
+        return `
+          <section class="group-section">
+            <div class="group-head">
+              <div class="group-head-left">
+                <span class="group-accent-bar ${grp.tone === "warn" ? "warn" : ""}" aria-hidden="true"></span>
+                <h2 class="group-title">${escapeHtml(grp.title)}</h2>
+                <span class="group-meta num">${formatBytes(grpBytes)} · ${grp.items.length} 项</span>
+              </div>
+              <span class="group-note">${escapeHtml(grp.note)}</span>
+            </div>
+            <div class="group-card">${rowsHtml}</div>
+          </section>`;
+      })
+      .join("");
+
+    const headingTitle =
+      scope === "clean" ? `发现 ${formatBytes(totalBytes)} 可释放空间` : `发现 ${formatBytes(totalBytes)} 构建产物`;
+    const protectedText =
+      report.protected_skipped.length > 0
+        ? ` · 已保护跳过 ${report.protected_skipped.length} 项`
+        : "";
+
+    container.innerHTML = `
+      <div class="review-header">
+        <div class="review-title-block">
+          <h1 class="review-title num">${escapeHtml(headingTitle)}</h1>
+          <p class="review-sub num">共 ${report.candidates.length} 个候选项 · 耗时 ${report.duration_ms} ms${escapeHtml(protectedText)}</p>
+        </div>
+        <div class="review-actions">
+          <div class="seg-switch">
+            <button class="seg-switch-btn" type="button" data-select-safe="${scope}">仅选安全项</button>
+            <button class="seg-switch-btn" type="button" data-select-all="${scope}">全选</button>
+            <button class="seg-switch-btn" type="button" data-select-none="${scope}">全不选</button>
+          </div>
+          <button class="btn btn-xs btn-subtle" type="button" data-reset-scope="${scope}">调整条件</button>
+          <button class="icon-circle-btn" type="button" data-rescan-scope="${scope}" title="重新扫描" aria-label="重新扫描">
+            ${ICON_REFRESH}
+          </button>
+        </div>
+      </div>
+      <div class="panel-scroll">${groupsHtml}</div>`;
+  }
+
+  // =========================================================================
+  // 4 & 5. 白名单与诊断设置
+  // =========================================================================
   function renderWhitelistPanel() {
     const entries = (state.config.whitelist && state.config.whitelist.entries) || [];
     const countBadge = document.getElementById("nav-whitelist-count");
-    if (countBadge) countBadge.textContent = String(entries.length);
+    if (countBadge) {
+      countBadge.textContent = String(entries.length);
+      countBadge.classList.toggle("hidden", entries.length === 0);
+      requestAnimationFrame(() => updatePillIndicator(true));
+    }
 
     const container = document.getElementById("whitelist-content");
     if (!container) return;
 
     if (entries.length === 0) {
       container.innerHTML = `
-        <div class="empty-state">
-          <h2 class="empty-title">暂无自定义白名单</h2>
-          <p class="empty-desc">系统核心区、桌面/文档/下载根目录本体以及 .git / .ssh 已内置硬编码保护；如有不想被清理的特定项目或缓存，可在此添加。</p>
+        <div class="hero-stage" style="padding:48px 24px;">
+          <div class="hero-copy">
+            <h2 class="hero-title" style="font-size:19px;">暂无自定义白名单</h2>
+            <p class="hero-sub">系统核心目录、桌面/文档/下载根目录本体以及 .git / .ssh 已内置硬编码保护；如有不想被清理的特定项目或缓存目录，可在上方添加。</p>
+          </div>
         </div>`;
       return;
     }
@@ -492,12 +1310,12 @@
     const rows = entries
       .map(
         (path) => `
-        <div class="data-row" style="grid-template-columns: minmax(0, 1fr) auto;">
-          <div class="row-main">
-            <div class="row-name mono" title="${escapeHtml(path)}">${escapeHtml(path)}</div>
-            <div class="row-sub">扫描跳过且执行前由 PathGuard 二次拦截</div>
+        <div class="check-row" style="grid-template-columns: minmax(0, 1fr) auto;">
+          <div class="check-row-body">
+            <span class="check-row-title" title="${escapeHtml(path)}">${escapeHtml(baseName(path))}</span>
+            <span class="check-row-path mono" title="${escapeHtml(path)}">${escapeHtml(path)}</span>
           </div>
-          <div class="row-actions">
+          <div class="row-hover-actions" style="opacity:1;">
             <button class="btn btn-xs btn-ghost" type="button" data-reveal-path="${escapeHtml(path)}">定位</button>
             <button class="btn btn-xs btn-danger-soft" type="button" data-remove-whitelist="${escapeHtml(path)}">移除</button>
           </div>
@@ -506,12 +1324,15 @@
       .join("");
 
     container.innerHTML = `
-      <section class="surface-card">
-        <div class="card-head">
-          <h2 class="card-title">已保护路径（${entries.length} 项）</h2>
-          <span class="badge badge-safe">双层强拦截生效中</span>
+      <section class="group-section">
+        <div class="group-head">
+          <div class="group-head-left">
+            <h2 class="group-title">自定义受保护路径</h2>
+            <span class="group-meta num">${entries.length} 项</span>
+          </div>
+          <span class="group-note">扫描跳过且删除前由 PathGuard 二次强拦截</span>
         </div>
-        <div class="data-list">${rows}</div>
+        <div class="group-card">${rows}</div>
       </section>`;
   }
 
@@ -536,9 +1357,9 @@
     if (meta) {
       if (state.initialized) {
         const osLabel = state.os === "macos" ? "macOS" : state.os === "windows" ? "Windows" : state.os;
-        meta.textContent = `MintDisk v${state.version} · ${osLabel}${state.arch ? ` (${state.arch})` : ""} · 数据目录 ${state.dataDir}`;
+        meta.textContent = `MintDisk v${state.version} · ${osLabel}${state.arch ? ` (${state.arch})` : ""} · 关窗即 0 MB · 数据目录 ${shortenPath(state.dataDir)}`;
       } else {
-        meta.textContent = `MintDisk v${state.version} · 本地防误删引擎就绪`;
+        meta.textContent = `MintDisk v${state.version} · 关窗即彻底退出，零后台常驻`;
       }
     }
 
@@ -548,6 +1369,9 @@
     }
   }
 
+  // =========================================================================
+  // 底部悬浮清理确认条 & 强制二次确认弹窗
+  // =========================================================================
   function renderSelectionActionBar() {
     const bar = document.getElementById("selection-action-bar");
     const summaryEl = document.getElementById("action-bar-summary");
@@ -556,14 +1380,11 @@
     if (!bar) return;
 
     const scope = state.activeTab;
-    if (!state.selected[scope]) {
-      bar.classList.add("hidden");
-      return;
-    }
-
     const map = state.selected[scope];
-    if (map.size === 0) {
+    if (!map || map.size === 0) {
       bar.classList.add("hidden");
+      const aw = document.querySelector(".analyze-workspace");
+      if (aw) aw.classList.remove("has-footer");
       return;
     }
 
@@ -572,10 +1393,13 @@
       totalBytes += Number(item.size_bytes) || 0;
     }
 
-    summaryEl.textContent = `共选中 ${map.size} 项 · 预计释放 ${formatBytes(totalBytes)}`;
-    hintEl.textContent = `默认将安全移入系统${state.trashLabel}，随时可还原，并写入操作审计日志`;
-    confirmBtn.textContent = `移入${state.trashLabel}`;
+    summaryEl.textContent = `已选 ${map.size} 项`;
+    hintEl.textContent = `默认移入系统${state.trashLabel}，随时可放回原处`;
+    confirmBtn.textContent = `移入${state.trashLabel} · ${formatBytes(totalBytes)}`;
     bar.classList.remove("hidden");
+
+    const aw = document.querySelector(".analyze-workspace");
+    if (aw) aw.classList.add("has-footer");
   }
 
   function openConfirmModal() {
@@ -597,7 +1421,7 @@
     listEl.innerHTML = items
       .map(
         (it) =>
-          `<li><span>${escapeHtml(it.path)}</span><strong>${formatBytes(it.size_bytes)}</strong></li>`,
+          `<li><span>${escapeHtml(shortenPath(it.path))}</span><strong>${formatBytes(it.size_bytes)}</strong></li>`,
       )
       .join("");
 
@@ -615,14 +1439,14 @@
     if (isPermanent) {
       summaryBox.style.background = "var(--danger-soft)";
       summaryBox.style.color = "var(--danger)";
-      summaryBox.textContent = `高风险永久删除：共选中 ${pending.items.length} 项，预计释放 ${formatBytes(pending.totalBytes)}，删除后无法从${state.trashLabel}恢复！`;
+      summaryBox.textContent = `高风险永久删除：共选中 ${pending.items.length} 项（${formatBytes(pending.totalBytes)}），抹除后无法从${state.trashLabel}找回！`;
       execBtn.className = "btn btn-danger";
       execBtn.textContent = "确认永久删除";
     } else {
       summaryBox.style.background = "var(--accent-soft)";
       summaryBox.style.color = "var(--accent-ink)";
       summaryBox.textContent = `共选中 ${pending.items.length} 项，预计释放 ${formatBytes(pending.totalBytes)}，将安全移入系统${state.trashLabel}。`;
-      execBtn.className = "btn btn-primary";
+      execBtn.className = "btn btn-pill-primary btn-sm-pill";
       execBtn.textContent = `确认移入${state.trashLabel}`;
     }
   }
@@ -671,13 +1495,22 @@
     }
   }
 
+  function recalcReportTotals(report) {
+    report.total_reclaimable_bytes = report.candidates.reduce(
+      (sum, c) => sum + (Number(c.size_bytes) || 0),
+      0,
+    );
+    report.default_selected_bytes = report.candidates
+      .filter((c) => c.default_selected)
+      .reduce((sum, c) => sum + (Number(c.size_bytes) || 0), 0);
+  }
+
   function handleDeleteComplete(scope, report) {
     const deletedSet = new Set(
       report.outcomes.filter((o) => o.status === "deleted").map((o) => o.path),
     );
     const failedItems = report.outcomes.filter((o) => o.status !== "deleted");
 
-    // 从勾选集合和当前展示清单中剔除已成功清理的条目
     if (state.selected[scope]) {
       for (const path of deletedSet) {
         state.selected[scope].delete(path);
@@ -689,13 +1522,13 @@
         (c) => !deletedSet.has(c.path),
       );
       recalcReportTotals(state.purgeReport);
-      renderCandidatePanel("purge", state.purgeReport, "所选构建产物已全部清理完毕", "如需重新检查可再次扫描。");
+      renderCandidateGroups("purge", state.purgeReport);
     } else if (scope === "clean" && state.cleanReport) {
       state.cleanReport.candidates = state.cleanReport.candidates.filter(
         (c) => !deletedSet.has(c.path),
       );
       recalcReportTotals(state.cleanReport);
-      renderCandidatePanel("clean", state.cleanReport, "所选条目已全部清理完毕", "如需重新检查可再次扫描。");
+      renderCandidateGroups("clean", state.cleanReport);
     } else if (scope === "analyze" && state.analyzeView) {
       state.analyzeView.children = state.analyzeView.children.filter(
         (c) => !deletedSet.has(c.path),
@@ -710,7 +1543,7 @@
       tone: "info",
       text: `清理完成：成功 ${report.succeeded} 项（释放 ${formatBytes(report.reclaimed_bytes)}）${
         report.blocked > 0 ? `，安全拦截 ${report.blocked} 项` : ""
-      }${report.failed > 0 ? `，失败跳过 ${report.failed} 项` : ""}。完整记录已写入 operations.log。`,
+      }${report.failed > 0 ? `，失败跳过 ${report.failed} 项` : ""}。已写入操作审计日志。`,
     };
 
     if (failedItems.length > 0) {
@@ -726,52 +1559,109 @@
     renderSelectionActionBar();
   }
 
-  function recalcReportTotals(report) {
-    report.total_reclaimable_bytes = report.candidates.reduce(
-      (sum, c) => sum + (Number(c.size_bytes) || 0),
-      0,
-    );
-    report.default_selected_bytes = report.candidates
-      .filter((c) => c.default_selected)
-      .reduce((sum, c) => sum + (Number(c.size_bytes) || 0), 0);
+  // =========================================================================
+  // 扫描触发函数
+  // =========================================================================
+  function triggerAnalyzeScan(overridePath) {
+    const path = (overridePath || getAnalyzeTargetPath()).trim();
+    if (!path) {
+      state.errors.analyze = "请先选择一个磁盘卷或目录再开始分析";
+      renderBanners("analyze");
+      return;
+    }
+    setAnalyzeTargetPath(path);
+    state.errors.analyze = null;
+    state.notices.analyze = null;
+    state.scanningScope = "analyze";
+    state.analyzeProgress = null;
+    renderBanners("analyze");
+    renderScanControls("analyze");
+    postCommand({ type: "start_analyze", path, top_files_limit: 100 });
   }
 
-  // 接收来自 Rust 宿主推送的事件
+  function triggerCleanScan() {
+    const { includeCaches, includeInstallers, installerDays } = state.cleanOpts;
+    if (!includeCaches && !includeInstallers) {
+      state.errors.clean = "请至少开启「安全应用缓存」或「下载 / 桌面旧安装包」其中一项";
+      renderBanners("clean");
+      return;
+    }
+    state.errors.clean = null;
+    state.notices.clean = null;
+    state.scanningScope = "clean";
+    renderBanners("clean");
+    renderScanControls("clean");
+    postCommand({
+      type: "start_clean",
+      include_installers: includeInstallers,
+      include_caches: includeCaches,
+      installer_days: installerDays,
+    });
+  }
+
+  function triggerPurgeScan() {
+    const rawPath = getPurgeTargetPath();
+    const days = state.purgeOpts.activeDays;
+    const includeXcode = state.os === "macos" && state.purgeOpts.includeXcode;
+    if (!rawPath && !includeXcode) {
+      state.errors.purge = "请先选择代码仓库根目录再开始扫描";
+      renderBanners("purge");
+      return;
+    }
+    state.errors.purge = null;
+    state.notices.purge = null;
+    state.scanningScope = "purge";
+    renderBanners("purge");
+    renderScanControls("purge");
+    postCommand({
+      type: "start_purge",
+      roots: rawPath ? [rawPath] : [],
+      active_project_days: days,
+      include_xcode: includeXcode,
+    });
+  }
+
+  // =========================================================================
+  // 接收来自 Rust 后端的事件
+  // =========================================================================
   window.__MINTDISK_RECEIVE__ = function receiveBackendEvent(evt) {
     if (!evt || !evt.type) return;
 
     switch (evt.type) {
       case "init_data": {
         state.version = evt.version;
-        state.os = evt.os;
-        state.arch = evt.arch;
+        state.os = evt.os || "macos";
+        state.arch = evt.arch || "";
         state.trashLabel = evt.trash_label || "废纸篓";
+        state.homeDir = evt.home_dir || "";
         state.dataDir = evt.data_dir || "";
         state.logsDir = evt.logs_dir || "";
         state.fdaSettingsUrl = evt.fda_settings_url || null;
+        state.volumes = evt.volumes || [];
+        state.quickTargets = evt.quick_targets || [];
         state.config = evt.config || state.config;
 
-        document.getElementById("app-meta").textContent = `v${state.version} · 关窗即 0 MB`;
-        document.getElementById("safety-pill-text").textContent =
-          `防误删开启 · 进${state.trashLabel}`;
+        document.documentElement.setAttribute("data-os", state.os);
+        const safetyText = document.getElementById("safety-pill-text");
+        if (safetyText) safetyText.textContent = `进${state.trashLabel}`;
         document.querySelectorAll(".trash-name-inline").forEach((el) => {
           el.textContent = state.trashLabel;
         });
 
-        // 仅在首次初始化且输入框为空时填入默认路径，绝不覆盖用户手动输入
+        // 仅在首次初始化且输入框为空时填入默认路径，绝不覆写用户手动输入
         if (!state.initialized) {
-          const analyzeInput = document.getElementById("analyze-path-input");
-          const purgeInput = document.getElementById("purge-path-input");
-          if (analyzeInput && !analyzeInput.value) analyzeInput.value = evt.default_analyze_dir;
-          if (purgeInput && !purgeInput.value) purgeInput.value = evt.default_purge_dir;
+          if (!getAnalyzeTargetPath()) {
+            setAnalyzeTargetPath(evt.default_analyze_dir || state.homeDir);
+          }
+          if (!getPurgeTargetPath()) {
+            setPurgeTargetPath(evt.default_purge_dir || state.homeDir);
+          }
 
-          document.getElementById("purge-days-input").value = String(
-            state.config.active_project_days ?? 7,
-          );
-          document.getElementById("clean-days-input").value = String(
-            state.config.old_installer_days ?? 30,
-          );
-          document.getElementById("setting-theme").value = state.config.theme || "system";
+          state.purgeOpts.activeDays = Number(state.config.active_project_days ?? 7);
+          state.purgeOpts.includeXcode = state.os === "macos";
+          state.cleanOpts.installerDays = Number(state.config.old_installer_days ?? 30);
+
+          document.getElementById("setting-theme").value = state.config.theme || "dark";
           document.getElementById("setting-active-days").value = String(
             state.config.active_project_days ?? 7,
           );
@@ -781,23 +1671,28 @@
           state.initialized = true;
         }
 
-        const xcodeWrap = document.getElementById("purge-xcode-wrap");
-        if (xcodeWrap) {
-          xcodeWrap.classList.toggle("hidden", state.os !== "macos");
-          if (state.os !== "macos") {
-            document.getElementById("purge-xcode-check").checked = false;
-          }
-        }
-
-        applyTheme(state.config.theme);
+        applyTheme(state.config.theme || "dark");
+        if (!state.analyzeView) renderAnalyzeHero();
+        if (!state.cleanReport) renderCleanHero();
+        if (!state.purgeReport) renderPurgeHero();
         renderWhitelistPanel();
         renderDiagnosticsPanel();
         renderSelectionActionBar();
+        requestAnimationFrame(() => updatePillIndicator(true));
         break;
       }
       case "folder_picked": {
         const el = document.getElementById(evt.target_field);
         if (el) el.value = evt.path;
+        if (evt.target_field === "analyze-path-input") {
+          if (state.analyzeView) {
+            triggerAnalyzeScan(evt.path);
+          } else {
+            renderAnalyzeHero();
+          }
+        } else if (evt.target_field === "purge-path-input" && !state.purgeReport) {
+          renderPurgeHero();
+        }
         break;
       }
       case "analyze_progress": {
@@ -827,12 +1722,7 @@
         applyCleanSelectionDefaults("purge", evt.report.candidates);
         renderScanControls("purge");
         renderBanners("purge");
-        renderCandidatePanel(
-          "purge",
-          evt.report,
-          "未发现匹配的构建产物",
-          "当前目录下没有命中项目标志文件的可清理构建垃圾。",
-        );
+        renderCandidateGroups("purge", evt.report);
         renderSelectionActionBar();
         break;
       }
@@ -843,12 +1733,7 @@
         applyCleanSelectionDefaults("clean", evt.report.candidates);
         renderScanControls("clean");
         renderBanners("clean");
-        renderCandidatePanel(
-          "clean",
-          evt.report,
-          "未发现可清理的旧安装包或安全缓存",
-          "你的下载目录与内置安全缓存目前都很清爽。",
-        );
+        renderCandidateGroups("clean", evt.report);
         renderSelectionActionBar();
         break;
       }
@@ -860,6 +1745,9 @@
           state.notices[prev] = { tone: "warn", text: "扫描已按要求立即停止。" };
           renderScanControls(prev);
           renderBanners(prev);
+          if (prev === "analyze" && !state.analyzeView) renderAnalyzeHero();
+          if (prev === "clean" && !state.cleanReport) renderCleanHero();
+          if (prev === "purge" && !state.purgeReport) renderPurgeHero();
         }
         break;
       }
@@ -901,6 +1789,9 @@
           state.scanningScope = null;
           state.analyzeProgress = null;
           renderScanControls(evt.scope);
+          if (evt.scope === "analyze" && !state.analyzeView) renderAnalyzeHero();
+          if (evt.scope === "clean" && !state.cleanReport) renderCleanHero();
+          if (evt.scope === "purge" && !state.purgeReport) renderPurgeHero();
         }
         const targetScope = Object.prototype.hasOwnProperty.call(state.errors, evt.scope)
           ? evt.scope
@@ -914,18 +1805,57 @@
     }
   };
 
+  // =========================================================================
+  // 交互事件绑定（包含树图 ↔ 左侧目录联动、窗口拖拽与勾选同步）
+  // =========================================================================
+  function setLinkedHover(nodeId) {
+    document.querySelectorAll(".is-hovered").forEach((el) => el.classList.remove("is-hovered"));
+    if (nodeId === null || nodeId === undefined) return;
+    document
+      .querySelectorAll(`[data-hover-id="${nodeId}"]`)
+      .forEach((el) => el.classList.add("is-hovered"));
+  }
+
+  function refreshScopeListCheckboxes(scope) {
+    const map = state.selected[scope];
+    if (!map) return;
+    document
+      .querySelectorAll(`.row-checkbox[data-select-scope="${scope}"]`)
+      .forEach((cb) => {
+        const checked = map.has(cb.dataset.path);
+        cb.checked = checked;
+        const row = cb.closest(".rail-row, .treemap-tile");
+        if (row) row.classList.toggle("is-selected", checked);
+      });
+  }
+
   function bindStaticEvents() {
-    // 导航切换
-    document.querySelectorAll(".nav-item").forEach((btn) => {
+    // 顶部空白区域拖拽移动原生窗口（macOS 无边框一体标题栏体验）
+    const dragRegion = document.getElementById("app-drag-region");
+    if (dragRegion) {
+      dragRegion.addEventListener("mousedown", (ev) => {
+        if (ev.button !== 0) return;
+        if (ev.target.closest("button, input, select, a, .pill-nav")) return;
+        postCommand({ type: "start_window_drag" });
+      });
+    }
+
+    // 顶部悬浮胶囊导航
+    document.querySelectorAll(".pill-tab").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
 
-    // 侧栏快速明暗切换
+    window.addEventListener("resize", () => {
+      updatePillIndicator(true);
+    });
+
+    // 右上角一键明暗切换
     document.getElementById("btn-theme-toggle").addEventListener("click", () => {
-      const current = document.documentElement.getAttribute("data-theme") || "light";
+      const current = document.documentElement.getAttribute("data-theme") || "dark";
       const next = current === "dark" ? "light" : "dark";
       state.config.theme = next;
-      document.getElementById("setting-theme").value = next;
+      const themeSelect = document.getElementById("setting-theme");
+      if (themeSelect) themeSelect.value = next;
       applyTheme(next);
       postCommand({
         type: "update_settings",
@@ -935,86 +1865,7 @@
       });
     });
 
-    // 磁盘分析
-    document.getElementById("btn-analyze-pick").addEventListener("click", () => {
-      postCommand({ type: "pick_folder", target_field: "analyze-path-input" });
-    });
-    document.getElementById("btn-analyze-start").addEventListener("click", () => {
-      const path = document.getElementById("analyze-path-input").value.trim();
-      if (!path) {
-        state.errors.analyze = "请先选择或输入要分析的目录路径";
-        renderBanners("analyze");
-        return;
-      }
-      state.errors.analyze = null;
-      state.notices.analyze = null;
-      state.scanningScope = "analyze";
-      state.analyzeProgress = null;
-      renderBanners("analyze");
-      renderScanControls("analyze");
-      postCommand({ type: "start_analyze", path, top_files_limit: 100 });
-    });
-    document.getElementById("btn-analyze-stop").addEventListener("click", () => {
-      postCommand({ type: "cancel_scan" });
-    });
-
-    // 项目清理
-    document.getElementById("btn-purge-pick").addEventListener("click", () => {
-      postCommand({ type: "pick_folder", target_field: "purge-path-input" });
-    });
-    document.getElementById("btn-purge-start").addEventListener("click", () => {
-      const rawPath = document.getElementById("purge-path-input").value.trim();
-      const days = Math.max(0, parseInt(document.getElementById("purge-days-input").value, 10) || 0);
-      const includeXcode =
-        state.os === "macos" && document.getElementById("purge-xcode-check").checked;
-      if (!rawPath && !includeXcode) {
-        state.errors.purge = "请至少选择一个代码目录再开始扫描";
-        renderBanners("purge");
-        return;
-      }
-      state.errors.purge = null;
-      state.notices.purge = null;
-      state.scanningScope = "purge";
-      renderBanners("purge");
-      renderScanControls("purge");
-      postCommand({
-        type: "start_purge",
-        roots: rawPath ? [rawPath] : [],
-        active_project_days: days,
-        include_xcode: includeXcode,
-      });
-    });
-    document.getElementById("btn-purge-stop").addEventListener("click", () => {
-      postCommand({ type: "cancel_scan" });
-    });
-
-    // 智能清理
-    document.getElementById("btn-clean-start").addEventListener("click", () => {
-      const includeCaches = document.getElementById("clean-caches-check").checked;
-      const includeInstallers = document.getElementById("clean-installers-check").checked;
-      const days = Math.max(0, parseInt(document.getElementById("clean-days-input").value, 10) || 0);
-      if (!includeCaches && !includeInstallers) {
-        state.errors.clean = "请至少勾选「安全应用缓存」或「下载/桌面旧安装包」其中一项";
-        renderBanners("clean");
-        return;
-      }
-      state.errors.clean = null;
-      state.notices.clean = null;
-      state.scanningScope = "clean";
-      renderBanners("clean");
-      renderScanControls("clean");
-      postCommand({
-        type: "start_clean",
-        include_installers: includeInstallers,
-        include_caches: includeCaches,
-        installer_days: days,
-      });
-    });
-    document.getElementById("btn-clean-stop").addEventListener("click", () => {
-      postCommand({ type: "cancel_scan" });
-    });
-
-    // 白名单
+    // 白名单顶栏静态控件
     document.getElementById("btn-whitelist-pick").addEventListener("click", () => {
       postCommand({ type: "pick_folder", target_field: "whitelist-path-input" });
     });
@@ -1032,7 +1883,7 @@
       input.value = "";
     });
 
-    // 诊断与设置
+    // 诊断与设置静态控件
     document.getElementById("btn-diag-refresh").addEventListener("click", () => {
       postCommand({ type: "load_diagnostics" });
     });
@@ -1059,6 +1910,8 @@
         0,
         parseInt(document.getElementById("setting-installer-days").value, 10) || 0,
       );
+      state.purgeOpts.activeDays = activeDays;
+      state.cleanOpts.installerDays = instDays;
       applyTheme(theme);
       postCommand({
         type: "update_settings",
@@ -1091,87 +1944,219 @@
       }
     });
 
-    // 事件委托：处理动态列表行勾选、面包屑下钻、定位、白名单、批量选择与报错按钮
-    document.body.addEventListener("click", (ev) => {
-      const target = ev.target.closest("button");
-      if (!target) return;
+    // 悬停双向联动（树图色块 ↔ 左侧目录列表）
+    document.body.addEventListener("mouseover", (ev) => {
+      const hoverEl = ev.target.closest("[data-hover-id]");
+      if (hoverEl) {
+        setLinkedHover(hoverEl.dataset.hoverId);
+      }
+    });
+    document.body.addEventListener("mouseout", (ev) => {
+      const hoverEl = ev.target.closest("[data-hover-id]");
+      if (!hoverEl) return;
+      const related = ev.relatedTarget && ev.relatedTarget.closest && ev.relatedTarget.closest("[data-hover-id]");
+      if (!related || related.dataset.hoverId !== hoverEl.dataset.hoverId) {
+        setLinkedHover(null);
+      }
+    });
 
-      if (target.dataset.browseNode !== undefined) {
-        const nodeId = parseInt(target.dataset.browseNode, 10);
+    // 动态数字输入框同步（智能清理天数 / 项目清理活跃保护天数）
+    document.body.addEventListener("input", (ev) => {
+      if (ev.target.id === "clean-days-inline") {
+        state.cleanOpts.installerDays = Math.max(0, parseInt(ev.target.value, 10) || 0);
+      } else if (ev.target.id === "purge-days-inline") {
+        state.purgeOpts.activeDays = Math.max(0, parseInt(ev.target.value, 10) || 0);
+      }
+    });
+
+    // 统一点击委托
+    document.body.addEventListener("click", (ev) => {
+      // 复选框及卡片内嵌入式输入框不触发外层卡片开关
+      if (ev.target.closest(".row-checkbox") || ev.target.closest("[data-stop-card-toggle]")) return;
+
+      const toggleCard = ev.target.closest("[data-toggle-clean-opt]");
+      if (toggleCard && toggleCard.tagName !== "BUTTON") {
+        const key = toggleCard.dataset.toggleCleanOpt;
+        state.cleanOpts[key] = !state.cleanOpts[key];
+        renderCleanHero();
+        return;
+      }
+
+      const btn = ev.target.closest("button");
+      if (btn) {
+        if (btn.dataset.stopScan) {
+          postCommand({ type: "cancel_scan" });
+          return;
+        }
+        if (btn.dataset.openPicker) {
+          postCommand({ type: "pick_folder", target_field: btn.dataset.openPicker });
+          return;
+        }
+        if (btn.dataset.analyzePickPath) {
+          setAnalyzeTargetPath(btn.dataset.analyzePickPath);
+          renderAnalyzeHero();
+          return;
+        }
+        if (btn.dataset.startAnalyze) {
+          triggerAnalyzeScan();
+          return;
+        }
+        if (btn.dataset.analyzeReset) {
+          state.analyzeView = null;
+          state.selected.analyze.clear();
+          detachTreemapObserver();
+          renderAnalyzeHero();
+          renderSelectionActionBar();
+          return;
+        }
+        if (btn.dataset.analyzeSubview) {
+          state.analyzeSubView = btn.dataset.analyzeSubview;
+          renderAnalyzeView();
+          return;
+        }
+        if (btn.dataset.browseNode !== undefined) {
+          const nodeId = parseInt(btn.dataset.browseNode, 10);
+          if (!Number.isNaN(nodeId)) {
+            postCommand({ type: "browse_analyze_node", node_id: nodeId });
+          }
+          return;
+        }
+        if (btn.dataset.toggleCleanOpt) {
+          const key = btn.dataset.toggleCleanOpt;
+          state.cleanOpts[key] = !state.cleanOpts[key];
+          renderCleanHero();
+          return;
+        }
+        if (btn.dataset.togglePurgeOpt) {
+          const key = btn.dataset.togglePurgeOpt;
+          state.purgeOpts[key] = !state.purgeOpts[key];
+          renderPurgeHero();
+          return;
+        }
+        if (btn.dataset.startClean) {
+          triggerCleanScan();
+          return;
+        }
+        if (btn.dataset.startPurge) {
+          triggerPurgeScan();
+          return;
+        }
+        if (btn.dataset.resetScope) {
+          const sc = btn.dataset.resetScope;
+          state.selected[sc].clear();
+          if (sc === "clean") {
+            state.cleanReport = null;
+            renderCleanHero();
+          } else if (sc === "purge") {
+            state.purgeReport = null;
+            renderPurgeHero();
+          }
+          renderSelectionActionBar();
+          return;
+        }
+        if (btn.dataset.rescanScope) {
+          if (btn.dataset.rescanScope === "clean") triggerCleanScan();
+          else if (btn.dataset.rescanScope === "purge") triggerPurgeScan();
+          return;
+        }
+        if (btn.dataset.revealPath) {
+          postCommand({ type: "reveal_path", path: btn.dataset.revealPath });
+          return;
+        }
+        if (btn.dataset.whitelistPath) {
+          postCommand({ type: "add_whitelist", path: btn.dataset.whitelistPath });
+          return;
+        }
+        if (btn.dataset.removeWhitelist) {
+          postCommand({ type: "remove_whitelist", path: btn.dataset.removeWhitelist });
+          return;
+        }
+        if (btn.dataset.openFda) {
+          postCommand({ type: "open_fda_settings" });
+          return;
+        }
+        if (btn.dataset.copyError) {
+          const scope = btn.dataset.copyError;
+          if (state.errors[scope]) {
+            copyText(state.errors[scope], scope, "错误信息已复制到剪贴板");
+          }
+          return;
+        }
+        if (btn.dataset.dismissError) {
+          const scope = btn.dataset.dismissError;
+          state.errors[scope] = null;
+          renderBanners(scope);
+          return;
+        }
+        if (btn.dataset.dismissNotice) {
+          const scope = btn.dataset.dismissNotice;
+          state.notices[scope] = null;
+          renderBanners(scope);
+          return;
+        }
+        if (btn.dataset.selectSafe) {
+          const scope = btn.dataset.selectSafe;
+          const report = scope === "purge" ? state.purgeReport : state.cleanReport;
+          if (report) {
+            applyCleanSelectionDefaults(scope, report.candidates);
+            refreshScopeListCheckboxes(scope);
+            renderSelectionActionBar();
+          }
+          return;
+        }
+        if (btn.dataset.selectAll) {
+          const scope = btn.dataset.selectAll;
+          const report = scope === "purge" ? state.purgeReport : state.cleanReport;
+          if (report) {
+            const map = state.selected[scope];
+            map.clear();
+            for (const c of report.candidates) {
+              map.set(c.path, { path: c.path, size_bytes: c.size_bytes });
+            }
+            refreshScopeListCheckboxes(scope);
+            renderSelectionActionBar();
+          }
+          return;
+        }
+        if (btn.dataset.selectNone) {
+          const scope = btn.dataset.selectNone;
+          if (state.selected[scope]) {
+            state.selected[scope].clear();
+            refreshScopeListCheckboxes(scope);
+            renderSelectionActionBar();
+          }
+          return;
+        }
+      }
+
+      // 点击树图色块下钻或切到 Top 大文件
+      const tile = ev.target.closest(".treemap-tile");
+      if (tile) {
+        if (tile.dataset.tileBrowse !== undefined) {
+          const nodeId = parseInt(tile.dataset.tileBrowse, 10);
+          if (!Number.isNaN(nodeId)) {
+            postCommand({ type: "browse_analyze_node", node_id: nodeId });
+          }
+          return;
+        }
+        if (tile.dataset.analyzeSubview) {
+          state.analyzeSubView = tile.dataset.analyzeSubview;
+          renderAnalyzeView();
+          return;
+        }
+      }
+
+      // 点击左侧目录列表行下钻
+      const railRow = ev.target.closest(".rail-row");
+      if (railRow && railRow.dataset.rowBrowse !== undefined) {
+        const nodeId = parseInt(railRow.dataset.rowBrowse, 10);
         if (!Number.isNaN(nodeId)) {
           postCommand({ type: "browse_analyze_node", node_id: nodeId });
-        }
-        return;
-      }
-      if (target.dataset.revealPath) {
-        postCommand({ type: "reveal_path", path: target.dataset.revealPath });
-        return;
-      }
-      if (target.dataset.whitelistPath) {
-        postCommand({ type: "add_whitelist", path: target.dataset.whitelistPath });
-        return;
-      }
-      if (target.dataset.removeWhitelist) {
-        postCommand({ type: "remove_whitelist", path: target.dataset.removeWhitelist });
-        return;
-      }
-      if (target.dataset.openFda) {
-        postCommand({ type: "open_fda_settings" });
-        return;
-      }
-      if (target.dataset.copyError) {
-        const scope = target.dataset.copyError;
-        if (state.errors[scope]) {
-          copyText(state.errors[scope], scope, "错误信息已复制到剪贴板");
-        }
-        return;
-      }
-      if (target.dataset.dismissError) {
-        const scope = target.dataset.dismissError;
-        state.errors[scope] = null;
-        renderBanners(scope);
-        return;
-      }
-      if (target.dataset.dismissNotice) {
-        const scope = target.dataset.dismissNotice;
-        state.notices[scope] = null;
-        renderBanners(scope);
-        return;
-      }
-      if (target.dataset.selectSafe) {
-        const scope = target.dataset.selectSafe;
-        const report = scope === "purge" ? state.purgeReport : state.cleanReport;
-        if (report) {
-          applyCleanSelectionDefaults(scope, report.candidates);
-          refreshScopeListCheckboxes(scope);
-          renderSelectionActionBar();
-        }
-        return;
-      }
-      if (target.dataset.selectAll) {
-        const scope = target.dataset.selectAll;
-        const report = scope === "purge" ? state.purgeReport : state.cleanReport;
-        if (report) {
-          const map = state.selected[scope];
-          map.clear();
-          for (const c of report.candidates) {
-            map.set(c.path, { path: c.path, size_bytes: c.size_bytes });
-          }
-          refreshScopeListCheckboxes(scope);
-          renderSelectionActionBar();
-        }
-        return;
-      }
-      if (target.dataset.selectNone) {
-        const scope = target.dataset.selectNone;
-        if (state.selected[scope]) {
-          state.selected[scope].clear();
-          refreshScopeListCheckboxes(scope);
-          renderSelectionActionBar();
         }
       }
     });
 
+    // 勾选框同步（联动 Analyze 左侧目录与右侧树图色块）
     document.body.addEventListener("change", (ev) => {
       const cb = ev.target;
       if (!cb || !cb.classList || !cb.classList.contains("row-checkbox")) return;
@@ -1185,25 +2170,20 @@
       } else {
         state.selected[scope].delete(path);
       }
+      refreshScopeListCheckboxes(scope);
       renderSelectionActionBar();
     });
-  }
-
-  function refreshScopeListCheckboxes(scope) {
-    const map = state.selected[scope];
-    if (!map) return;
-    document
-      .querySelectorAll(`.row-checkbox[data-select-scope="${scope}"]`)
-      .forEach((cb) => {
-        cb.checked = map.has(cb.dataset.path);
-      });
   }
 
   document.addEventListener("DOMContentLoaded", () => {
     bindStaticEvents();
     applyTheme(state.config.theme);
+    renderAnalyzeHero();
+    renderCleanHero();
+    renderPurgeHero();
     renderWhitelistPanel();
     renderDiagnosticsPanel();
+    requestAnimationFrame(() => updatePillIndicator(true));
     postCommand({ type: "init" });
   });
 })();

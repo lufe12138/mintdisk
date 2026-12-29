@@ -1,6 +1,6 @@
 use crate::bridge::{BackendEvent, BridgeState, FrontendCommand};
 use crate::cli::APP_VERSION;
-use mintdisk_core::{AppConfig, AppLogger, AppPaths, build_diagnostic_report};
+use mintdisk_core::{AppConfig, AppLogger, AppPaths, ThemeMode, build_diagnostic_report};
 use std::borrow::Cow;
 use std::fs;
 use std::io::Cursor;
@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
-use tao::window::{Icon, WindowBuilder};
+use tao::window::{Icon, Theme, WindowBuilder};
 use wry::WebViewBuilder;
 use wry::http::header::CONTENT_TYPE;
 use wry::http::{Request, Response, StatusCode};
@@ -30,18 +30,40 @@ pub fn run_gui(paths: AppPaths, logger: AppLogger, config: AppConfig) -> ExitCod
 
     logger.info("gui", &format!("启动 MintDisk {APP_VERSION} 桌面界面"));
 
+    let initial_theme = match config.theme {
+        ThemeMode::Light => Some(Theme::Light),
+        ThemeMode::Dark => Some(Theme::Dark),
+        ThemeMode::System => None,
+    };
+    let initial_bg: (u8, u8, u8, u8) = match config.theme {
+        ThemeMode::Light => (244, 247, 251, 255),
+        ThemeMode::Dark | ThemeMode::System => (11, 17, 26, 255),
+    };
+
     let state = BridgeState::new(paths, logger.clone(), config);
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
     let window_icon = load_embedded_window_icon();
-    let window = match WindowBuilder::new()
+    let window_builder = WindowBuilder::new()
         .with_title("MintDisk")
         .with_window_icon(window_icon)
-        .with_inner_size(LogicalSize::new(1120.0, 760.0))
-        .with_min_inner_size(LogicalSize::new(900.0, 600.0))
-        .build(&event_loop)
-    {
+        .with_theme(initial_theme)
+        .with_inner_size(LogicalSize::new(1180.0, 760.0))
+        .with_min_inner_size(LogicalSize::new(940.0, 620.0));
+
+    #[cfg(target_os = "macos")]
+    let window_builder = {
+        use tao::dpi::LogicalPosition;
+        use tao::platform::macos::WindowBuilderExtMacOS;
+        window_builder
+            .with_titlebar_transparent(true)
+            .with_title_hidden(true)
+            .with_fullsize_content_view(true)
+            .with_traffic_light_inset(LogicalPosition::new(18.0, 22.0))
+    };
+
+    let window = match window_builder.build(&event_loop) {
         Ok(w) => w,
         Err(err) => {
             logger.error("gui", &format!("创建主窗口失败: {err}"));
@@ -52,6 +74,7 @@ pub fn run_gui(paths: AppPaths, logger: AppLogger, config: AppConfig) -> ExitCod
 
     let ipc_proxy = proxy.clone();
     let builder = WebViewBuilder::new()
+        .with_background_color(initial_bg)
         .with_custom_protocol("mintdisk".into(), |_id, req| serve_embedded_asset(req))
         .with_url("mintdisk://localhost/")
         .with_ipc_handler(move |req| {
@@ -129,6 +152,17 @@ pub fn run_gui(paths: AppPaths, logger: AppLogger, config: AppConfig) -> ExitCod
                             };
                             push_event_to_webview(&webview, &evt, &state.logger);
                         }
+                    }
+                    Ok(FrontendCommand::StartWindowDrag) => {
+                        let _ = window.drag_window();
+                    }
+                    Ok(FrontendCommand::SyncWindowTheme { effective }) => {
+                        let next_theme = match effective.as_str() {
+                            "light" => Some(Theme::Light),
+                            "dark" => Some(Theme::Dark),
+                            _ => None,
+                        };
+                        window.set_theme(next_theme);
                     }
                     Ok(cmd) => {
                         let emit_proxy = proxy.clone();

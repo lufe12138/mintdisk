@@ -18,13 +18,13 @@ pub enum ConfigError {
     WriteFailed(#[source] std::io::Error),
 }
 
-/// 界面主题偏好。
+/// 界面主题偏好（默认深空极地暗色，可随时切换浅色或跟随系统）。
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeMode {
-    #[default]
     System,
     Light,
+    #[default]
     Dark,
 }
 
@@ -151,7 +151,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             schema_version: default_schema_version(),
-            theme: ThemeMode::System,
+            theme: ThemeMode::Dark,
             active_project_days: default_active_project_days(),
             old_installer_days: default_old_installer_days(),
             whitelist: Whitelist::default(),

@@ -4,8 +4,8 @@ use mintdisk_cleaner::{
     CleanScanReport, InstallerOptions, PurgeOptions, scan_caches, scan_installers, scan_purge,
 };
 use mintdisk_core::{
-    AppConfig, AppLogger, AppPaths, CleanModule, DeleteMode, OperationAuditLog, PlatformTrash,
-    ScanCancelToken, ThemeMode, build_diagnostic_report,
+    AppConfig, AppLogger, AppPaths, CleanModule, DeleteMode, DiskVolumeInfo, OperationAuditLog,
+    PlatformTrash, ScanCancelToken, ThemeMode, build_diagnostic_report,
 };
 use mintdisk_safety::{
     DeleteBatchReport, DeleteRequest, DeleteStatus, GuardContext, PathGuard, SafeDeleter,
@@ -69,12 +69,23 @@ pub enum FrontendCommand {
     },
     OpenLogsDir,
     OpenFdaSettings,
+    StartWindowDrag,
+    SyncWindowTheme {
+        effective: String,
+    },
 }
 
 #[derive(Debug, Deserialize)]
 pub struct DeleteItemInput {
     pub path: String,
     pub expected_bytes: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct QuickTarget {
+    pub label: String,
+    pub path: String,
+    pub kind: String,
 }
 
 /// 推送给前端界面的事件消息。
@@ -86,11 +97,14 @@ pub enum BackendEvent {
         os: String,
         arch: String,
         trash_label: String,
+        home_dir: String,
         default_analyze_dir: String,
         default_purge_dir: String,
         data_dir: String,
         logs_dir: String,
         fda_settings_url: Option<String>,
+        volumes: Vec<DiskVolumeInfo>,
+        quick_targets: Vec<QuickTarget>,
         config: AppConfig,
     },
     FolderPicked {
@@ -176,6 +190,9 @@ pub struct AnalyzeViewData {
     pub skipped_symlinks: u64,
     pub access_denied_count: u64,
     pub access_denied_samples: Vec<String>,
+    pub volume_total_bytes: Option<u64>,
+    pub volume_used_bytes: Option<u64>,
+    pub volume_available_bytes: Option<u64>,
     pub cancelled: bool,
     pub duration_ms: u64,
 }
@@ -270,8 +287,10 @@ impl BridgeState {
     pub fn build_init_event(&self) -> BackendEvent {
         let cfg = self.config.lock().unwrap().clone();
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-        let default_analyze_dir = dirs::download_dir().unwrap_or_else(|| home.clone());
+        let default_analyze_dir = home.clone();
         let default_purge_dir = detect_default_code_dir(&home);
+        let volumes = list_local_disk_volumes();
+        let quick_targets = build_quick_targets(&home, &default_purge_dir);
 
         #[cfg(target_os = "macos")]
         let (trash_label, fda_settings_url) = (
@@ -286,11 +305,14 @@ impl BridgeState {
             os: std::env::consts::OS.to_string(),
             arch: std::env::consts::ARCH.to_string(),
             trash_label,
+            home_dir: home.display().to_string(),
             default_analyze_dir: default_analyze_dir.display().to_string(),
             default_purge_dir: default_purge_dir.display().to_string(),
             data_dir: self.paths.data_dir.display().to_string(),
             logs_dir: self.paths.logs_dir.display().to_string(),
             fda_settings_url,
+            volumes,
+            quick_targets,
             config: cfg,
         }
     }
@@ -606,8 +628,11 @@ impl BridgeState {
                     });
                 }
             }
-            FrontendCommand::PickFolder { .. } | FrontendCommand::ExportDiagnostics => {
-                // 由主事件循环线程原生弹窗直接处理
+            FrontendCommand::PickFolder { .. }
+            | FrontendCommand::ExportDiagnostics
+            | FrontendCommand::StartWindowDrag
+            | FrontendCommand::SyncWindowTheme { .. } => {
+                // 由主事件循环线程原生窗口直接处理
             }
         }
     }
@@ -660,6 +685,8 @@ fn build_analyze_view(
         })
         .collect();
 
+    let vol = query_local_disk_volume(&report.root_path);
+
     AnalyzeViewData {
         root_path: report.root_path.display().to_string(),
         current_node_id: safe_id,
@@ -685,8 +712,76 @@ fn build_analyze_view(
             .iter()
             .map(|p| p.display().to_string())
             .collect(),
+        volume_total_bytes: vol.as_ref().map(|v| v.total_bytes),
+        volume_used_bytes: vol.as_ref().map(|v| v.used_bytes),
+        volume_available_bytes: vol.as_ref().map(|v| v.available_bytes),
         cancelled: report.cancelled,
         duration_ms: report.duration_ms,
+    }
+}
+
+fn build_quick_targets(home: &Path, code_dir: &Path) -> Vec<QuickTarget> {
+    let mut targets = Vec::new();
+    let mut push_unique = |label: &str, path: &Path, kind: &str| {
+        if !path.is_dir() {
+            return;
+        }
+        let path_str = path.display().to_string();
+        if targets.iter().any(|t: &QuickTarget| t.path == path_str) {
+            return;
+        }
+        targets.push(QuickTarget {
+            label: label.to_string(),
+            path: path_str,
+            kind: kind.to_string(),
+        });
+    };
+
+    push_unique("主目录", home, "home");
+    if let Some(dl) = dirs::download_dir() {
+        push_unique("下载目录", &dl, "downloads");
+    }
+    if let Some(desktop) = dirs::desktop_dir() {
+        push_unique("桌面", &desktop, "desktop");
+    }
+    if code_dir != home {
+        push_unique("代码仓库", code_dir, "code");
+    }
+    if let Some(docs) = dirs::document_dir() {
+        push_unique("文档", &docs, "documents");
+    }
+
+    targets
+}
+
+fn list_local_disk_volumes() -> Vec<DiskVolumeInfo> {
+    #[cfg(target_os = "macos")]
+    {
+        mintdisk_platform_mac::list_local_volumes()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        mintdisk_platform_win::list_local_volumes()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        Vec::new()
+    }
+}
+
+fn query_local_disk_volume(path: &Path) -> Option<DiskVolumeInfo> {
+    #[cfg(target_os = "macos")]
+    {
+        mintdisk_platform_mac::query_disk_volume(path)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        mintdisk_platform_win::query_disk_volume(path)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = path;
+        None
     }
 }
 
