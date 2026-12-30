@@ -13,7 +13,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{
     CloseHandle, E_ABORT, E_ACCESSDENIED, ERROR_NO_MORE_ITEMS, ERROR_SHARING_VIOLATION,
-    ERROR_SUCCESS, FILETIME, HANDLE, RPC_E_CHANGED_MODE, S_FALSE, S_OK,
+    ERROR_SUCCESS, FILETIME, HANDLE, HWND, RPC_E_CHANGED_MODE, S_FALSE, S_OK,
+};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
@@ -405,6 +408,57 @@ pub fn detach_console_if_owned() {
     if count == 1 {
         // SAFETY: 当前进程独占此控制台，安全释放避免残留黑色命令行窗口。
         let _ = unsafe { FreeConsole() };
+    }
+}
+
+/// 同步 Windows 11 原生窗口标题栏背景色、文字色与深浅沉浸模式，使标题栏与下方画布完全融合无色差。
+/// Windows 10 不支持 `DWMWA_CAPTION_COLOR` 时自动静默忽略并保留深色标题栏兼容。
+pub fn apply_window_titlebar_style(
+    hwnd_raw: isize,
+    dark_mode: bool,
+    caption_rgb: Option<(u8, u8, u8)>,
+    text_rgb: Option<(u8, u8, u8)>,
+) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    let dark_val: i32 = i32::from(dark_mode);
+    // SAFETY: hwnd 为当前进程有效窗口句柄，dark_val 指向 4 字节只读整型。
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark_val as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        )
+    };
+
+    if let Some((r, g, b)) = caption_rgb {
+        // Win32 COLORREF 字节序为 0x00BBGGRR
+        let colorref: u32 = (u32::from(b) << 16) | (u32::from(g) << 8) | u32::from(r);
+        // SAFETY: colorref 指向 4 字节合法 COLORREF 值。
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CAPTION_COLOR,
+                (&colorref as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            )
+        };
+    }
+
+    if let Some((r, g, b)) = text_rgb {
+        let colorref: u32 = (u32::from(b) << 16) | (u32::from(g) << 8) | u32::from(r);
+        // SAFETY: colorref 指向 4 字节合法 COLORREF 值。
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_TEXT_COLOR,
+                (&colorref as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            )
+        };
     }
 }
 

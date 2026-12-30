@@ -198,6 +198,19 @@
     return prefersDark ? "dark" : "light";
   }
 
+  function syncNativeWindowChrome() {
+    const effective = document.documentElement.getAttribute("data-theme") || "dark";
+    const styles = getComputedStyle(document.documentElement);
+    const titlebarBg = styles.getPropertyValue("--titlebar-bg").trim() || null;
+    const titlebarFg = styles.getPropertyValue("--titlebar-fg").trim() || null;
+    postCommand({
+      type: "sync_window_theme",
+      effective,
+      titlebar_bg: titlebarBg,
+      titlebar_fg: titlebarFg,
+    });
+  }
+
   function applyTheme(mode) {
     const effective = resolveEffectiveTheme(mode);
     document.documentElement.setAttribute("data-theme", effective);
@@ -205,7 +218,7 @@
     if (iconWrap) {
       iconWrap.innerHTML = effective === "dark" ? ICON_MOON : ICON_SUN;
     }
-    postCommand({ type: "sync_window_theme", effective });
+    syncNativeWindowChrome();
   }
 
   function updatePillIndicator(instant) {
@@ -253,6 +266,7 @@
     }
     state.activeTab = tab;
     document.documentElement.setAttribute("data-tab", tab);
+    syncNativeWindowChrome();
 
     document.querySelectorAll(".pill-tab").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.tab === tab);

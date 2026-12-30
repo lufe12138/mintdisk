@@ -40,8 +40,10 @@ pub fn run_gui(paths: AppPaths, logger: AppLogger, config: AppConfig) -> ExitCod
     };
     let initial_bg: (u8, u8, u8, u8) = match config.theme {
         ThemeMode::Light => (244, 242, 238, 255),
-        ThemeMode::Dark | ThemeMode::System => (40, 27, 18, 255),
+        ThemeMode::Dark | ThemeMode::System => (53, 35, 22, 255),
     };
+    #[cfg(target_os = "windows")]
+    let initial_dark_mode = !matches!(config.theme, ThemeMode::Light);
 
     let state = BridgeState::new(paths, logger.clone(), config);
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
@@ -83,6 +85,22 @@ pub fn run_gui(paths: AppPaths, logger: AppLogger, config: AppConfig) -> ExitCod
             return ExitCode::FAILURE;
         }
     };
+
+    #[cfg(target_os = "windows")]
+    {
+        use tao::platform::windows::WindowExtWindows;
+        let initial_fg = if initial_dark_mode {
+            (200, 190, 174)
+        } else {
+            (83, 74, 65)
+        };
+        mintdisk_platform_win::apply_window_titlebar_style(
+            window.hwnd(),
+            initial_dark_mode,
+            Some((initial_bg.0, initial_bg.1, initial_bg.2)),
+            Some(initial_fg),
+        );
+    }
 
     let ipc_proxy = proxy.clone();
     let proto_state = state.clone();
@@ -171,13 +189,34 @@ pub fn run_gui(paths: AppPaths, logger: AppLogger, config: AppConfig) -> ExitCod
                     Ok(FrontendCommand::StartWindowDrag) => {
                         let _ = window.drag_window();
                     }
-                    Ok(FrontendCommand::SyncWindowTheme { effective }) => {
+                    Ok(FrontendCommand::SyncWindowTheme {
+                        effective,
+                        titlebar_bg,
+                        titlebar_fg,
+                    }) => {
                         let next_theme = match effective.as_str() {
                             "light" => Some(Theme::Light),
                             "dark" => Some(Theme::Dark),
                             _ => None,
                         };
                         window.set_theme(next_theme);
+                        #[cfg(target_os = "windows")]
+                        {
+                            use tao::platform::windows::WindowExtWindows;
+                            let is_dark = effective != "light";
+                            let bg_rgb = titlebar_bg.as_deref().and_then(parse_hex_rgb);
+                            let fg_rgb = titlebar_fg.as_deref().and_then(parse_hex_rgb);
+                            mintdisk_platform_win::apply_window_titlebar_style(
+                                window.hwnd(),
+                                is_dark,
+                                bg_rgb,
+                                fg_rgb,
+                            );
+                        }
+                        #[cfg(not(target_os = "windows"))]
+                        {
+                            let _ = (titlebar_bg, titlebar_fg);
+                        }
                     }
                     Ok(cmd) => {
                         let emit_proxy = proxy.clone();
@@ -283,5 +322,30 @@ fn push_event_to_webview(webview: &wry::WebView, event: &BackendEvent, logger: &
     let script = format!("window.__MINTDISK_RECEIVE__ && window.__MINTDISK_RECEIVE__({safe_json});");
     if let Err(err) = webview.evaluate_script(&script) {
         logger.error("ipc", &format!("推送前端事件失败: {err}"));
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn parse_hex_rgb(input: &str) -> Option<(u8, u8, u8)> {
+    let hex = input.trim().strip_prefix('#')?;
+    if hex.len() != 6 || !hex.is_ascii() {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_hex_rgb;
+
+    #[test]
+    fn parses_valid_hex_rgb_colors() {
+        assert_eq!(parse_hex_rgb("#352316"), Some((0x35, 0x23, 0x16)));
+        assert_eq!(parse_hex_rgb(" #f4f2ee "), Some((0xf4, 0xf2, 0xee)));
+        assert_eq!(parse_hex_rgb("invalid"), None);
+        assert_eq!(parse_hex_rgb("#fff"), None);
     }
 }

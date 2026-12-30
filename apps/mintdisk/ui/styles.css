@@ -7,9 +7,12 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  /* 对齐 Mole 旗舰暗色氛围美学：有呼吸感的暖烟熏古铜/胡桃木/深海板岩半透玻璃，彻底告别生硬死黑 */
-  --bg-base: #261a12;
-  --bg-ambient: radial-gradient(88% 64% at 50% -10%, #4b311d 0%, #332216 42%, #23170f 78%, #1c130d 100%);
+  /* 对齐 Mole 旗舰暗色氛围美学：顶边均匀色与 Windows 原生标题栏严丝合缝，向下平滑化开烟熏层次 */
+  --titlebar-bg: #352316;
+  --titlebar-fg: #c8beae;
+  --bg-base: #22170f;
+  --bg-ambient:
+    linear-gradient(180deg, #352316 0%, #2f1f14 26%, #241810 68%, #1d140d 100%);
 
   --surface-nav: rgba(255, 248, 236, 0.085);
   --surface-nav-border: rgba(255, 246, 230, 0.125);
@@ -86,17 +89,25 @@
   --radius-lg: 16px;
 }
 
-/* 按模块精细对齐 Mole 氛围色温（每个标签页自带独特光学空气感，绝非死黑一块） */
+/* 按模块精细对齐 Mole 氛围色温：每个视图顶边均与 Windows 原生标题栏精确同色，零割裂线 */
 [data-theme="dark"][data-tab="analyze"] {
-  --bg-base: #281b12;
-  --bg-ambient: radial-gradient(92% 66% at 48% -12%, #52351f 0%, #372416 40%, #261910 76%, #1f140d 100%);
+  --titlebar-bg: #352316;
+  --titlebar-fg: #c8beae;
+  --bg-base: #20150e;
+  --bg-ambient:
+    radial-gradient(66% 38% at 50% 44%, rgba(96, 61, 35, 0.34) 0%, transparent 72%),
+    linear-gradient(180deg, #352316 0%, #2d1e13 30%, #23170f 70%, #1d140d 100%);
   --surface-footer: rgba(34, 23, 15, 0.88);
   --surface-modal: #2a1e16;
 }
 
 [data-theme="dark"][data-tab="clean"] {
-  --bg-base: #1b262d;
-  --bg-ambient: radial-gradient(88% 64% at 50% -10%, #2f4550 0%, #23333c 40%, #1a252c 76%, #151e24 100%);
+  --titlebar-bg: #24343d;
+  --titlebar-fg: #b4c4cf;
+  --bg-base: #162026;
+  --bg-ambient:
+    radial-gradient(66% 38% at 50% 44%, rgba(54, 86, 100, 0.32) 0%, transparent 72%),
+    linear-gradient(180deg, #24343d 0%, #1f2d36 30%, #19242b 70%, #151e24 100%);
   --surface-card: rgba(240, 250, 255, 0.048);
   --surface-card-strong: rgba(240, 250, 255, 0.078);
   --surface-card-hover: rgba(240, 250, 255, 0.095);
@@ -112,8 +123,12 @@
 }
 
 [data-theme="dark"][data-tab="purge"] {
-  --bg-base: #1c222c;
-  --bg-ambient: radial-gradient(88% 64% at 50% -10%, #323c4e 0%, #242c39 42%, #1b212b 78%, #161b23 100%);
+  --titlebar-bg: #252d3a;
+  --titlebar-fg: #b6c2d2;
+  --bg-base: #171c25;
+  --bg-ambient:
+    radial-gradient(66% 38% at 50% 44%, rgba(58, 71, 94, 0.3) 0%, transparent 72%),
+    linear-gradient(180deg, #252d3a 0%, #202733 30%, #1a202a 70%, #161b23 100%);
   --surface-card: rgba(242, 246, 255, 0.048);
   --surface-card-strong: rgba(242, 246, 255, 0.078);
   --surface-card-hover: rgba(242, 246, 255, 0.095);
@@ -127,15 +142,23 @@
 }
 
 [data-theme="dark"][data-tab="uninstall"] {
-  --bg-base: #241f1a;
-  --bg-ambient: radial-gradient(88% 62% at 50% -10%, #41362a 0%, #2f2820 42%, #221d18 78%, #1b1713 100%);
+  --titlebar-bg: #302820;
+  --titlebar-fg: #c8beae;
+  --bg-base: #1c1814;
+  --bg-ambient:
+    radial-gradient(66% 38% at 50% 44%, rgba(76, 62, 48, 0.3) 0%, transparent 72%),
+    linear-gradient(180deg, #302820 0%, #29221b 30%, #201c17 70%, #1b1713 100%);
   --surface-footer: rgba(31, 27, 22, 0.88);
   --surface-modal: #27221c;
 }
 
 [data-theme="dark"][data-tab="status"] {
-  --bg-base: #2e2618;
-  --bg-ambient: radial-gradient(92% 64% at 50% -12%, #574824 0%, #40361e 38%, #2e271a 74%, #252017 100%);
+  --titlebar-bg: #40351d;
+  --titlebar-fg: #cbc1ad;
+  --bg-base: #262117;
+  --bg-ambient:
+    radial-gradient(68% 38% at 50% 44%, rgba(106, 88, 44, 0.34) 0%, transparent 72%),
+    linear-gradient(180deg, #40351d 0%, #362e1b 30%, #2b2518 70%, #241f16 100%);
   --surface-card: rgba(255, 249, 228, 0.056);
   --surface-card-strong: rgba(255, 249, 228, 0.086);
   --surface-card-hover: rgba(255, 249, 228, 0.1);
@@ -152,8 +175,12 @@
 
 [data-theme="dark"][data-tab="whitelist"],
 [data-theme="dark"][data-tab="diagnostics"] {
-  --bg-base: #212428;
-  --bg-ambient: radial-gradient(84% 58% at 50% -10%, #343941 0%, #262a31 44%, #1e2127 80%, #191c21 100%);
+  --titlebar-bg: #292d33;
+  --titlebar-fg: #b5bec9;
+  --bg-base: #1b1e23;
+  --bg-ambient:
+    radial-gradient(64% 38% at 50% 44%, rgba(62, 68, 78, 0.26) 0%, transparent 72%),
+    linear-gradient(180deg, #292d33 0%, #24282e 30%, #1d2026 70%, #191c21 100%);
   --surface-card: rgba(255, 255, 255, 0.045);
   --surface-card-strong: rgba(255, 255, 255, 0.074);
   --surface-card-hover: rgba(255, 255, 255, 0.09);
@@ -166,12 +193,16 @@
   --surface-modal: #22262b;
 }
 
-/* 浅色模式：暖雾宣纸（Zen Warm Paper） */
+/* 浅色模式：暖雾宣纸（顶边同色无缝融合窗口标题栏） */
 [data-theme="light"] {
   color-scheme: light;
 
-  --bg-base: #f4f2ee;
-  --bg-ambient: radial-gradient(76% 54% at 50% -12%, rgba(210, 180, 130, 0.14) 0%, rgba(99, 216, 176, 0.08) 44%, transparent 78%);
+  --titlebar-bg: #f4f2ee;
+  --titlebar-fg: #534a41;
+  --bg-base: #f0ede8;
+  --bg-ambient:
+    radial-gradient(66% 38% at 50% 44%, rgba(210, 180, 130, 0.08) 0%, transparent 72%),
+    linear-gradient(180deg, #f4f2ee 0%, #f2efe9 42%, #eeebe5 100%);
 
   --surface-nav: rgba(255, 254, 251, 0.88);
   --surface-nav-border: rgba(34, 24, 17, 0.09);
@@ -333,6 +364,11 @@ body {
   flex-shrink: 0;
   user-select: none;
   z-index: 30;
+}
+
+[data-os="windows"] .app-header {
+  height: 52px;
+  padding: 4px 20px 8px;
 }
 
 .header-left {

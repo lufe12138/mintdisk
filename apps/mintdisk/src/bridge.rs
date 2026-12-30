@@ -88,6 +88,10 @@ pub enum FrontendCommand {
     StartWindowDrag,
     SyncWindowTheme {
         effective: String,
+        #[serde(default)]
+        titlebar_bg: Option<String>,
+        #[serde(default)]
+        titlebar_fg: Option<String>,
     },
 }
 
