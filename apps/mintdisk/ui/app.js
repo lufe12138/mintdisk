@@ -183,6 +183,15 @@
   const ICON_REFRESH =
     '<svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M14.5 9a5.5 5.5 0 1 1-1.4-3.7" stroke-linecap="round" /><path d="M14.5 3.5v2.7h-2.7" stroke-linecap="round" stroke-linejoin="round" /></svg>';
 
+  // 与顶栏同源的无底框禅意水豚矢量徽标（完全融于深浅双主题背景，零方框接缝）
+  const HERO_CAPY_SVG = `
+    <svg class="brand-capy-svg" viewBox="0 0 32 32" aria-hidden="true">
+      <path class="capy-leaf" d="M16.5 7.4c1.3-2.5 4.6-3.9 7.8-4-.5 3-2.7 5-5.8 5-.9 0-1.6-.2-2.2-.5l-1.3.4-.4-.8 1.4-.5z" />
+      <path class="capy-body" d="M15.4 9.2c-1.5-.8-3.1.2-3 1.8 0 .6.3 1.1.7 1.5-1.1 1.5-2.3 2.9-3.9 3.8-3.5 1.9-5.3 5-5.3 8.4 0 2.5 1.6 4.2 4.4 4.3h14.4c1 0 1.4-.6 1.1-1.4-.4-.9-1.1-1.3-1.8-1.5v-4.2c1.2-1 2.1-2.5 2.5-4.3 1.4 0 2.6-.3 3.4-1.1 1.1-1 1.4-2.5 1.4-4.2 0-1.9-.9-3.1-3-3.6-2-.5-5-.7-7.7-.7-1.2 0-2.3.3-3.2 1.2z" />
+      <path class="capy-cut" d="M20.2 13.3c.7.9 2.2.9 2.9 0" fill="none" stroke-width="1.45" stroke-linecap="round" />
+      <path class="capy-cut" d="M10.4 20.6c2.1.6 3.5 2.5 3.3 4.8-.2 1.3-.8 2.4-1.7 3.1M17.2 22.8c.3 2 .9 3.8 1.9 5.5M20.4 22.4v5.7" fill="none" stroke-width="1.35" stroke-linecap="round" />
+    </svg>`;
+
   // =========================================================================
   // 主题与顶部滑动胶囊指示器
   // =========================================================================
@@ -214,7 +223,7 @@
     }
     const navRect = nav.getBoundingClientRect();
     const btnRect = activeBtn.getBoundingClientRect();
-    const offsetX = btnRect.left - navRect.left - 4;
+    const offsetX = btnRect.left - navRect.left - 5;
     indicator.style.width = `${btnRect.width}px`;
     indicator.style.transform = `translateX(${offsetX}px)`;
     if (instant) {
@@ -222,6 +231,18 @@
       void indicator.offsetWidth;
       indicator.classList.remove("no-anim");
     }
+  }
+
+  // 原生应用图标平滑加载同步（命中缓存的图标立即无闪烁显示，缺失图标自动隐去退回字母徽标）
+  function syncLoadedNativeIcons(root) {
+    if (!root) return;
+    root.querySelectorAll("img.app-icon-img, img.proc-icon-img").forEach((img) => {
+      const wrap = img.closest(".app-icon-wrap, .proc-icon-wrap");
+      if (!wrap) return;
+      if (img.complete && img.naturalWidth > 0) {
+        wrap.classList.add("icon-loaded");
+      }
+    });
   }
 
   function switchTab(tab) {
@@ -382,16 +403,16 @@
     const tipY = cy + Math.sin(endRad) * r;
     const tipDot =
       pct > 2 && pct < 100 && showTicks
-        ? `<circle cx="${tipX.toFixed(1)}" cy="${tipY.toFixed(1)}" r="${(strokeWidth * 0.55).toFixed(1)}" fill="#e0f2fe" />`
+        ? `<circle cx="${tipX.toFixed(1)}" cy="${tipY.toFixed(1)}" r="${(strokeWidth * 0.55).toFixed(1)}" fill="#ccfbf1" />`
         : "";
 
     return `
       <svg class="glacier-dial-svg" viewBox="0 0 ${sizePx} ${sizePx}" width="${sizePx}" height="${sizePx}" aria-hidden="true">
         <defs>
           <linearGradient id="glacierArcGrad-${sizePx}-${showTicks ? 1 : 0}" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stop-color="#bae6fd" />
-            <stop offset="48%" stop-color="#38bdf8" />
-            <stop offset="100%" stop-color="#0284c7" />
+            <stop offset="0%" stop-color="#a7f3d0" />
+            <stop offset="48%" stop-color="#5eead4" />
+            <stop offset="100%" stop-color="#0d9488" />
           </linearGradient>
         </defs>
         ${ticksHtml}
@@ -449,16 +470,17 @@
     const orbInner = activeVol
       ? `<div class="glacier-orb-center">
            <span class="glacier-orb-pct num">${usedPct}%</span>
-           <span class="glacier-orb-caption num">余 ${formatBytes(activeVol.available_bytes)}</span>
+           <span class="glacier-orb-caption">${escapeHtml(activeVol.name)}</span>
          </div>`
       : `<div class="glacier-orb-center">
-           <img class="glacier-orb-logo" src="./logo.png" width="66" height="66" alt="" />
+           <div class="hero-capy-emblem" style="width:72px;height:72px;">${HERO_CAPY_SVG}</div>
          </div>`;
 
     const headline = "透视磁盘真实物理占用";
     const subline =
       "只读并发扫描 · 硬链接自动去重 · 绝不触发云盘占位文件下载";
 
+    const singleVol = state.volumes.length === 1;
     const volumesHtml =
       state.volumes.length > 0
         ? `<div class="volumes-row">
@@ -469,16 +491,22 @@
                     ? Math.min(100, Math.round((vol.used_bytes / vol.total_bytes) * 100))
                     : 0;
                 const isSelected = activeVol && vol.mount_point === activeVol.mount_point;
+                const rightTopLabel = singleVol
+                  ? `余 ${formatBytes(vol.available_bytes)}`
+                  : `${isSelected ? "当前卷 · " : ""}余 ${formatBytes(vol.available_bytes)}`;
+                const rightMetaLabel = singleVol
+                  ? `总容量 ${formatBytes(vol.total_bytes)}`
+                  : `${pct}% · 共 ${formatBytes(vol.total_bytes)}`;
                 return `
                   <button type="button" class="volume-card ${isSelected ? "selected" : ""}" data-analyze-pick-path="${escapeHtml(vol.mount_point)}">
                     <div class="volume-top">
                       <span class="volume-name">${ICON_DRIVE}<span>${escapeHtml(vol.name)}</span></span>
-                      <span class="volume-free num">${isSelected ? "当前卷 · " : ""}余 ${formatBytes(vol.available_bytes)}</span>
+                      <span class="volume-free num">${escapeHtml(rightTopLabel)}</span>
                     </div>
                     <div class="volume-bar-track"><div class="volume-bar-fill" style="width:${pct}%"></div></div>
                     <div class="volume-meta num">
                       <span>已用 ${formatBytes(vol.used_bytes)}</span>
-                      <span>${pct}% · 共 ${formatBytes(vol.total_bytes)}</span>
+                      <span>${escapeHtml(rightMetaLabel)}</span>
                     </div>
                   </button>`;
               })
@@ -507,7 +535,7 @@
       <div class="hero-stage">
         <div class="glacier-orb">
           <div class="glacier-orb-glow"></div>
-          ${buildGlacierDialSvg(activeVol ? usedPct : 64, 168, 7, true)}
+          ${buildGlacierDialSvg(activeVol ? usedPct : 64, 160, 6.5, true)}
           ${orbInner}
         </div>
         <div class="hero-copy">
@@ -519,7 +547,7 @@
         ${
           currentPath
             ? `<div class="hero-path-readout mono" title="${escapeHtml(currentPath)}">
-                 <span>目标路径</span>
+                 <span>当前目标：</span>
                  <span class="hero-path-text">${escapeHtml(currentPath)}</span>
                </div>`
             : ""
@@ -542,13 +570,21 @@
     const selectedMap = state.selected.analyze;
     const hasFooter = selectedMap.size > 0;
 
-    const crumbsHtml = view.breadcrumbs
-      .map((c, idx) => {
-        const isLast = idx === view.breadcrumbs.length - 1;
-        const sep = idx > 0 ? '<span class="crumb-sep">›</span>' : "";
-        return `${sep}<button type="button" class="crumb-btn ${isLast ? "current" : ""}" data-browse-node="${c.id}">${escapeHtml(c.name)}</button>`;
-      })
-      .join("");
+    const rootParent = parentDir(view.root_path);
+    const rootPrefixHtml =
+      rootParent && rootParent !== view.root_path
+        ? `<span class="crumb-sep" style="padding:0 2px;font-size:12px;">${escapeHtml(shortenPath(rootParent))}</span><span class="crumb-sep">›</span>`
+        : "";
+
+    const crumbsHtml =
+      rootPrefixHtml +
+      view.breadcrumbs
+        .map((c, idx) => {
+          const isLast = idx === view.breadcrumbs.length - 1;
+          const sep = idx > 0 ? '<span class="crumb-sep">›</span>' : "";
+          return `${sep}<button type="button" class="crumb-btn ${isLast ? "current" : ""}" data-browse-node="${c.id}">${escapeHtml(c.name)}</button>`;
+        })
+        .join("");
 
     // 顶栏右侧：清晰纯数值只读容量胶囊（彻底消除"扫描卡在一半"进度条歧义）
     let volumeMeterHtml = "";
@@ -567,12 +603,12 @@
       volumeMeterHtml = `<div class="disk-meter-inline num">已扫描 ${formatBytes(view.total_physical_bytes)} · ${view.duration_ms} ms</div>`;
     }
 
-    // 预计算与右侧树图严格一致的颜色映射（node.id -> tile color CSS var）
+    // 预计算与右侧树图严格一致的颜色映射（node.id -> swatch CSS var，确保深浅双主题文件夹图标清晰可读）
     const treemapItems = buildTreemapItems(view);
     const tileColorById = new Map();
     for (const item of treemapItems) {
       if (item.kind === "dir") {
-        tileColorById.set(item.id, `var(--tile-${item.colorIndex})`);
+        tileColorById.set(item.id, `var(--swatch-${item.colorIndex})`);
       }
     }
 
@@ -608,25 +644,34 @@
               const isProtected = Boolean(child.is_protected);
               const isSelected = !isProtected && selectedMap.has(child.path);
               const checkedAttr = isSelected ? "checked" : "";
-              const swatchColor = tileColorById.get(child.id) || "var(--tile-other)";
-              const leadingControl = isProtected
-                ? `<span class="rail-lock-slot" title="命中防误删保护规则，禁止删除">${ICON_LOCK}</span>`
-                : `<input class="mint-check row-checkbox" type="checkbox" ${checkedAttr}
-                    data-select-scope="analyze"
-                    data-path="${escapeHtml(child.path)}"
-                    data-size="${child.physical_bytes}" />`;
+              const swatchColor = tileColorById.get(child.id) || "var(--swatch-other)";
+              const leadSlotHtml = isProtected
+                ? `<span class="rail-lead-slot" title="命中防误删保护规则，禁止删除">
+                     <span class="rail-folder-ico" style="color:${swatchColor};">${ICON_FOLDER}</span>
+                   </span>`
+                : `<span class="rail-lead-slot">
+                     <span class="rail-folder-ico has-check" style="color:${swatchColor};">${ICON_FOLDER}</span>
+                     <span class="rail-check-overlay">
+                       <input class="mint-check row-checkbox" type="checkbox" ${checkedAttr}
+                         data-select-scope="analyze"
+                         data-path="${escapeHtml(child.path)}"
+                         data-size="${child.physical_bytes}"
+                         title="勾选以移入${escapeHtml(state.trashLabel)}" />
+                     </span>
+                   </span>`;
+              const trailingIconHtml = isProtected
+                ? `<span class="rail-lock-badge" title="受保护目录，禁止删除">${ICON_LOCK}</span>`
+                : "";
               return `
                 <div class="rail-row ${isSelected ? "is-selected" : ""}" data-hover-id="${child.id}" data-row-browse="${child.id}">
-                  ${leadingControl}
+                  ${leadSlotHtml}
                   <div class="rail-row-info">
-                    <div class="rail-row-name">
-                      <span class="rail-swatch" style="background:${swatchColor};" aria-hidden="true"></span>
-                      <span class="rail-row-name-text" title="${escapeHtml(child.path)}">${escapeHtml(child.name)}</span>
-                    </div>
+                    <span class="rail-row-name-text" title="${escapeHtml(child.path)}">${escapeHtml(child.name)}</span>
                     <span class="rail-row-size num">${formatBytes(child.physical_bytes)} · ${child.share_percent.toFixed(1)}%</span>
                   </div>
                   <div class="rail-row-right">
                     <button class="rail-reveal-btn" type="button" data-reveal-path="${escapeHtml(child.path)}" title="在文件管理器中定位">定位</button>
+                    ${trailingIconHtml}
                     ${ICON_CHEVRON}
                   </div>
                 </div>`;
@@ -666,7 +711,7 @@
           <aside class="analyze-rail" aria-label="当前目录结构">
             <div class="rail-summary">
               <div class="rail-ring-wrap">
-                ${buildGlacierDialSvg(ringPct, 78, 4.5, false)}
+                ${buildGlacierDialSvg(ringPct, 74, 4, false)}
                 <div class="rail-ring-center num">${ringPct}%</div>
               </div>
               <div class="rail-summary-primary num">${formatBytes(view.current_physical_bytes)} · ${escapeHtml(ringCaption)}</div>
@@ -678,8 +723,8 @@
             </div>
             <div class="rail-list" id="analyze-rail-list">${railRowsHtml}</div>
             <div class="rail-foot-hint">
-              <span>点击目录或色块下钻</span>
-              <span>勾选进${escapeHtml(state.trashLabel)}</span>
+              <span>点击下钻</span>
+              <span>悬停勾选进${escapeHtml(state.trashLabel)}</span>
             </div>
           </aside>
 
@@ -718,11 +763,11 @@
               <span class="topfile-name" title="${escapeHtml(file.path)}">${escapeHtml(baseName(file.path))}</span>
               <span class="topfile-path mono" title="${escapeHtml(file.path)}">${escapeHtml(shortenPath(parentDir(file.path)))}</span>
             </div>
-            <span class="check-row-size num">${formatBytes(file.physical_bytes)}</span>
             <div class="row-hover-actions">
-              <button class="btn btn-xs btn-ghost" type="button" data-reveal-path="${escapeHtml(file.path)}">定位</button>
-              <button class="btn btn-xs btn-ghost" type="button" data-whitelist-path="${escapeHtml(file.path)}">白名单</button>
+              <button class="row-micro-btn" type="button" data-reveal-path="${escapeHtml(file.path)}">定位</button>
+              <button class="row-micro-btn" type="button" data-whitelist-path="${escapeHtml(file.path)}">白名单</button>
             </div>
+            <span class="check-row-size num">${formatBytes(file.physical_bytes)}</span>
           </div>`;
       })
       .join("");
@@ -785,7 +830,7 @@
       primary.push({
         kind: "other",
         id: -1,
-        name: `其余 ${remainder.length} 个目录`,
+        name: `其余 ${remainder.length} 项`,
         path: "",
         bytes: remBytes,
         share: remShare,
@@ -927,8 +972,8 @@
         const ty = Math.round(y + gap / 2);
         const tw = Math.max(24, Math.round(w - gap));
         const th = Math.max(24, Math.round(h - gap));
-        const isLarge = tw >= 210 && th >= 130;
-        const isCompact = tw < 130 || th < 76;
+        const isLarge = tw >= 148 && th >= 110;
+        const isCompact = tw < 126 || th < 72;
         const isNarrow = tw < 96;
         const isTiny = tw < 72 || th < 46;
         const bgVar = item.kind === "other" ? "var(--tile-other)" : `var(--tile-${item.colorIndex})`;
@@ -1031,12 +1076,9 @@
 
     container.innerHTML = `
       <div class="hero-stage">
-        <div class="glacier-orb glacier-orb-sm">
-          <div class="glacier-orb-glow"></div>
-          ${buildGlacierDialSvg(78, 126, 4, true)}
-          <div class="glacier-orb-center">
-            <img class="glacier-orb-logo" src="./logo.png" width="66" height="66" alt="" />
-          </div>
+        <div class="hero-capy-emblem">
+          <div class="hero-capy-aura"></div>
+          ${HERO_CAPY_SVG}
         </div>
         <div class="hero-copy">
           <h1 class="hero-title">安全清理缓存与旧安装包</h1>
@@ -1050,8 +1092,8 @@
             </div>
             <span class="scope-card-desc">浏览器网页缓存、npm / pip / Homebrew 等包管理器下载缓存，删除后自动重建。</span>
             <div class="scope-card-foot">
-              <span>风险等级</span>
-              <span>安全可重建</span>
+              <span>覆盖类型</span>
+              <span>浏览器 · 包管理器缓存</span>
             </div>
           </button>
 
@@ -1104,12 +1146,9 @@
 
     container.innerHTML = `
       <div class="hero-stage">
-        <div class="glacier-orb glacier-orb-sm">
-          <div class="glacier-orb-glow"></div>
-          ${buildGlacierDialSvg(72, 126, 4, true)}
-          <div class="glacier-orb-center">
-            <img class="glacier-orb-logo" src="./logo.png" width="66" height="66" alt="" />
-          </div>
+        <div class="hero-capy-emblem">
+          <div class="hero-capy-aura"></div>
+          ${HERO_CAPY_SVG}
         </div>
         <div class="hero-copy">
           <h1 class="hero-title">精准瘦身开发构建产物</h1>
@@ -1190,8 +1229,9 @@
     }
 
     const totalBytes = report.candidates.reduce((s, c) => s + (Number(c.size_bytes) || 0), 0);
-    const safeItems = report.candidates.filter((c) => c.risk === "safe");
-    const reviewItems = report.candidates.filter((c) => c.risk !== "safe");
+    const bySizeDesc = (a, b) => (Number(b.size_bytes) || 0) - (Number(a.size_bytes) || 0);
+    const safeItems = report.candidates.filter((c) => c.risk === "safe").slice().sort(bySizeDesc);
+    const reviewItems = report.candidates.filter((c) => c.risk !== "safe").slice().sort(bySizeDesc);
 
     const groups = [];
     if (scope === "clean") {
@@ -1253,11 +1293,11 @@
                   </div>
                   <span class="check-row-path mono" title="${escapeHtml(item.path)}">${escapeHtml(viewItem.subtitle)}</span>
                 </div>
-                <span class="check-row-size num">${formatBytes(item.size_bytes)}</span>
                 <div class="row-hover-actions">
-                  <button class="btn btn-xs btn-ghost" type="button" data-reveal-path="${escapeHtml(item.path)}">定位</button>
-                  <button class="btn btn-xs btn-ghost" type="button" data-whitelist-path="${escapeHtml(item.path)}">白名单</button>
+                  <button class="row-micro-btn" type="button" data-reveal-path="${escapeHtml(item.path)}">定位</button>
+                  <button class="row-micro-btn" type="button" data-whitelist-path="${escapeHtml(item.path)}">白名单</button>
                 </div>
+                <span class="check-row-size num">${formatBytes(item.size_bytes)}</span>
               </div>`;
           })
           .join("");
@@ -1283,6 +1323,7 @@
       report.protected_skipped.length > 0
         ? ` · 已保护跳过 ${report.protected_skipped.length} 项`
         : "";
+    const presetMode = detectSelectionPreset(scope, report.candidates);
 
     container.innerHTML = `
       <div class="review-header">
@@ -1291,10 +1332,10 @@
           <p class="review-sub num">共 ${report.candidates.length} 个候选项 · 耗时 ${report.duration_ms} ms${escapeHtml(protectedText)}</p>
         </div>
         <div class="review-actions">
-          <div class="seg-switch">
-            <button class="seg-switch-btn" type="button" data-select-safe="${scope}">仅选安全项</button>
-            <button class="seg-switch-btn" type="button" data-select-all="${scope}">全选</button>
-            <button class="seg-switch-btn" type="button" data-select-none="${scope}">全不选</button>
+          <div class="seg-switch" data-preset-group="${scope}">
+            <button class="seg-switch-btn ${presetMode === "safe" ? "active" : ""}" type="button" data-select-safe="${scope}">仅选安全项</button>
+            <button class="seg-switch-btn ${presetMode === "all" ? "active" : ""}" type="button" data-select-all="${scope}">全选</button>
+            <button class="seg-switch-btn ${presetMode === "none" ? "active" : ""}" type="button" data-select-none="${scope}">全不选</button>
           </div>
           <button class="btn btn-xs btn-subtle" type="button" data-reset-scope="${scope}">调整条件</button>
           <button class="icon-circle-btn" type="button" data-rescan-scope="${scope}" title="重新扫描" aria-label="重新扫描">
@@ -1303,6 +1344,32 @@
         </div>
       </div>
       <div class="panel-scroll">${groupsHtml}</div>`;
+  }
+
+  function detectSelectionPreset(scope, candidates) {
+    const map = state.selected[scope];
+    if (!map || !candidates || candidates.length === 0) return "";
+    if (map.size === 0) return "none";
+    if (map.size === candidates.length) return "all";
+    const defaultPaths = candidates.filter((c) => c.default_selected).map((c) => c.path);
+    if (defaultPaths.length > 0 && map.size === defaultPaths.length && defaultPaths.every((p) => map.has(p))) {
+      return "safe";
+    }
+    return "";
+  }
+
+  function syncSelectionPresetButtons(scope) {
+    const group = document.querySelector(`[data-preset-group="${scope}"]`);
+    if (!group) return;
+    const report = scope === "purge" ? state.purgeReport : state.cleanReport;
+    if (!report) return;
+    const mode = detectSelectionPreset(scope, report.candidates);
+    const safeBtn = group.querySelector("[data-select-safe]");
+    const allBtn = group.querySelector("[data-select-all]");
+    const noneBtn = group.querySelector("[data-select-none]");
+    if (safeBtn) safeBtn.classList.toggle("active", mode === "safe");
+    if (allBtn) allBtn.classList.toggle("active", mode === "all");
+    if (noneBtn) noneBtn.classList.toggle("active", mode === "none");
   }
 
   // =========================================================================
@@ -1348,12 +1415,9 @@
     if (!state.appsReport) {
       container.innerHTML = `
         <div class="hero-stage" style="padding:48px 24px;">
-          <div class="glacier-orb glacier-orb-sm">
-            <div class="glacier-orb-glow"></div>
-            ${buildGlacierDialSvg(68, 126, 4, true)}
-            <div class="glacier-orb-center">
-              <img class="glacier-orb-logo" src="./logo.png" width="66" height="66" alt="" />
-            </div>
+          <div class="hero-capy-emblem">
+            <div class="hero-capy-aura"></div>
+            ${HERO_CAPY_SVG}
           </div>
           <div class="hero-copy">
             <h2 class="hero-title" style="font-size:21px;">准备扫描已安装应用</h2>
@@ -1420,10 +1484,17 @@
           drawerHtml = renderResidualDrawerHtml(app, selectedMap);
         }
 
+        const iconImgHtml = app.icon_url
+          ? `<img class="app-icon-img" src="${escapeHtml(app.icon_url)}" width="36" height="36" alt="" loading="lazy" />`
+          : "";
+
         return `
           <div class="app-list-item ${isExpanded ? "expanded" : ""}">
             <div class="app-summary-row" data-toggle-app-id="${escapeHtml(app.id)}">
-              <div class="app-avatar" style="background-color:${avatar.colorVar};">${escapeHtml(avatar.initial)}</div>
+              <div class="app-icon-wrap">
+                <span class="app-avatar-fallback" style="background-color:${avatar.colorVar};">${escapeHtml(avatar.initial)}</span>
+                ${iconImgHtml}
+              </div>
               <div class="app-meta-col">
                 <div class="app-name-line">
                   <span class="app-name" title="${escapeHtml(app.name)}">${escapeHtml(app.name)}</span>
@@ -1443,6 +1514,7 @@
       .join("");
 
     container.innerHTML = `<div class="group-card">${rowsHtml}</div>`;
+    syncLoadedNativeIcons(container);
   }
 
   function renderResidualDrawerHtml(app, selectedMap) {
@@ -1483,6 +1555,15 @@
       : `仅主程序可快捷勾选，全部关联残留默认不勾选，请逐条确认后再移入${state.trashLabel}。`;
 
     let tableHtml = "";
+    let appSelectedCount = 0;
+    let appSelectedBytes = 0;
+    for (const it of inspect.items) {
+      if (selectedMap.has(it.path)) {
+        appSelectedCount += 1;
+        appSelectedBytes += Number(it.size_bytes) || 0;
+      }
+    }
+
     if (inspect.items.length === 0) {
       tableHtml = `<div class="residual-loading">未在用户配置与缓存目录中发现关联残留项${
         app.has_native_uninstaller ? "；如需卸载软件请点击上方「启动官方卸载程序」。" : "。"
@@ -1491,6 +1572,15 @@
       const rows = inspect.items
         .map((item) => {
           const checked = selectedMap.has(item.path) ? "checked" : "";
+          let riskBadge = '<span class="residual-meta-caution">含配置/数据 · 请核对</span>';
+          let impactText = "可能包含本地账号、配置或历史记录，请逐项核对";
+          if (item.kind === "application") {
+            riskBadge = '<span class="residual-meta-plain">主程序本体</span>';
+            impactText = `应用本体，移入${state.trashLabel}后随时可放回原处`;
+          } else if (item.kind === "cache" || item.kind === "logs" || item.kind === "saved_state") {
+            riskBadge = '<span class="residual-meta-plain">可自动重建</span>';
+            impactText = "临时缓存或运行日志，删除后应用可自动重建";
+          }
           return `
             <div class="residual-row">
               <input class="mint-check row-checkbox" type="checkbox" ${checked}
@@ -1499,17 +1589,17 @@
                 data-size="${item.size_bytes}" />
               <div class="residual-kind-cell">
                 <span class="residual-kind-label">${escapeHtml(item.kind_label)}</span>
-                <span class="residual-conf-label">${escapeHtml(confidenceLabelZh(item.confidence))}</span>
+                ${riskBadge}
               </div>
               <div class="residual-path-cell">
                 <span class="residual-path-text mono" title="${escapeHtml(item.path)}">${escapeHtml(shortenPath(item.path))}</span>
-                <span class="residual-reason-text">${escapeHtml(item.reason)}</span>
+                <span class="residual-reason-text">${escapeHtml(impactText)}</span>
+              </div>
+              <div class="row-hover-actions">
+                <button class="row-micro-btn" type="button" data-reveal-path="${escapeHtml(item.path)}">定位</button>
+                <button class="row-micro-btn" type="button" data-whitelist-path="${escapeHtml(item.path)}">白名单</button>
               </div>
               <span class="check-row-size num">${formatBytes(item.size_bytes)}</span>
-              <div class="row-hover-actions">
-                <button class="btn btn-xs btn-ghost" type="button" data-reveal-path="${escapeHtml(item.path)}">定位</button>
-                <button class="btn btn-xs btn-ghost" type="button" data-whitelist-path="${escapeHtml(item.path)}">白名单</button>
-              </div>
             </div>`;
         })
         .join("");
@@ -1523,6 +1613,25 @@
 
     const residualCount = inspect.items.filter((it) => it.kind !== "application").length;
     const summaryTitle = `共发现 ${inspect.items.length} 项（含 ${residualCount} 项关联残留 · ${formatBytes(inspect.residual_bytes)}）`;
+
+    const drawerFootHtml =
+      inspect.items.length > 0
+        ? `<div class="residual-drawer-foot">
+             <span class="residual-foot-status num">${
+               appSelectedCount > 0
+                 ? `本应用已选 ${appSelectedCount} 项 · 预计释放 ${formatBytes(appSelectedBytes)}`
+                 : `勾选要清理的主程序或残留后，点击右侧按钮移入系统${state.trashLabel}`
+             }</span>
+             <button class="btn ${appSelectedCount > 0 ? "btn-pill-primary btn-xs-pill" : "btn-subtle btn-xs"}"
+               type="button"
+               data-open-uninstall-confirm="1"
+               ${appSelectedCount === 0 ? "disabled" : ""}>${
+                 appSelectedCount > 0
+                   ? `移入${escapeHtml(state.trashLabel)} · ${formatBytes(appSelectedBytes)}`
+                   : `移入${escapeHtml(state.trashLabel)}`
+               }</button>
+           </div>`
+        : "";
 
     return `
       <div class="residual-drawer">
@@ -1538,6 +1647,7 @@
         </div>
         ${tableHtml}
         ${skippedHtml}
+        ${drawerFootHtml}
       </div>`;
   }
 
@@ -1596,16 +1706,13 @@
     if (!snap) {
       container.innerHTML = `
         <div class="hero-stage" style="padding:48px 24px;">
-          <div class="glacier-orb glacier-orb-sm">
-            <div class="glacier-orb-glow"></div>
-            ${buildGlacierDialSvg(72, 126, 4, true)}
-            <div class="glacier-orb-center">
-              <img class="glacier-orb-logo" src="./logo.png" width="66" height="66" alt="" />
-            </div>
+          <div class="hero-capy-emblem">
+            <div class="hero-capy-aura"></div>
+            ${HERO_CAPY_SVG}
           </div>
           <div class="hero-copy">
             <h2 class="hero-title" style="font-size:20px;">正在采集本机实时健康指标…</h2>
-            <p class="hero-sub">仅在停留本页时按 1.5 秒间隔低开销采样，切离本页或关闭窗口立即停止。</p>
+            <p class="hero-sub">实时采集 CPU、内存、磁盘与活跃进程状态，离开本页后自动停止采样。</p>
           </div>
         </div>`;
       return;
@@ -1677,10 +1784,16 @@
         const cpuVal = Number(p.cpu_percent) || 0;
         const cpuRatio = Math.min(100, Math.round(cpuVal));
         const cpuWarn = cpuVal >= 40;
+        const procIconHtml = p.icon_url
+          ? `<img class="proc-icon-img" src="${escapeHtml(p.icon_url)}" width="20" height="20" alt="" />`
+          : "";
         return `
           <div class="proc-row">
             <div class="proc-name-cell">
-              <span class="proc-badge" style="background-color:${av.colorVar};">${escapeHtml(av.initial)}</span>
+              <span class="proc-icon-wrap">
+                <span class="proc-badge" style="background-color:${av.colorVar};">${escapeHtml(av.initial)}</span>
+                ${procIconHtml}
+              </span>
               <span class="proc-name-text" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
             </div>
             <div class="proc-metric-cell num">
@@ -1697,13 +1810,18 @@
       .join("");
 
     const cpuModelShort = String(hw.cpu_model || "").replace(/\s+/g, " ").trim();
+    const cpuWarn = Number(snap.cpu_percent || 0) >= 75;
+    const primaryDiskWarn =
+      primaryVol && primaryVol.total_bytes > 0
+        ? (primaryVol.used_bytes / primaryVol.total_bytes) * 100 >= 85
+        : false;
 
     container.innerHTML = `
       <div class="status-bento-shell">
         <div class="status-bento-row-1">
           <article class="bento-card">
             <div class="bento-head">
-              <span class="bento-label">系统健康</span>
+              <span class="bento-label"><span class="bento-dot ${healthWarn ? "amber" : ""}" aria-hidden="true"></span>系统健康</span>
               <span class="bento-chip num">${escapeHtml(formatUptimeZh(hw.uptime_secs))}</span>
             </div>
             <div class="bento-health-body">
@@ -1720,35 +1838,39 @@
                   <span class="bento-chip">${escapeHtml(hw.os_display || state.os)}</span>
                 </div>
               </div>
-              <div class="bento-dial-wrap">
-                ${buildGlacierDialSvg(snap.health_score, 82, 5, true)}
-                <div class="bento-dial-center num">${snap.health_score}%</div>
+              <div class="bento-capy-badge ${healthWarn ? "warn" : ""}" aria-hidden="true">
+                <div class="hero-capy-aura"></div>
+                ${HERO_CAPY_SVG}
               </div>
             </div>
           </article>
 
           <article class="bento-card">
             <div class="bento-head">
-              <span class="bento-label">处理器 CPU</span>
+              <span class="bento-label"><span class="bento-dot ${cpuWarn ? "amber" : ""}" aria-hidden="true"></span>处理器 CPU</span>
               <span class="bento-chip num">${escapeHtml(cpuChip)}</span>
             </div>
             <div class="bento-kpi-line">
               <span class="bento-kpi num">${Number(snap.cpu_percent || 0).toFixed(1)}<span class="bento-kpi-unit">%</span></span>
             </div>
-            <div class="eq-chart" aria-hidden="true">${eqBarsHtml}</div>
+            <div class="bento-visual-slot">
+              <div class="eq-chart" aria-hidden="true">${eqBarsHtml}</div>
+            </div>
             <span class="bento-sub num">用户 ${Number(snap.cpu_user_percent || 0).toFixed(1)}% · 系统 ${Number(snap.cpu_sys_percent || 0).toFixed(1)}%</span>
           </article>
 
           <article class="bento-card">
             <div class="bento-head">
-              <span class="bento-label">物理内存</span>
+              <span class="bento-label"><span class="bento-dot ${memWarn ? "amber" : ""}" aria-hidden="true"></span>物理内存</span>
               <span class="bento-chip num">共 ${formatBytes(snap.memory_total_bytes)}</span>
             </div>
             <div class="bento-kpi-line">
               <span class="bento-kpi num">${memPct.toFixed(1)}<span class="bento-kpi-unit">%</span></span>
             </div>
-            <div class="meter-bar-lg">
-              <div class="meter-bar-lg-fill ${memWarn ? "warn" : ""}" style="width:${memPct.toFixed(1)}%"></div>
+            <div class="bento-visual-slot">
+              <div class="meter-bar-lg">
+                <div class="meter-bar-lg-fill ${memWarn ? "warn" : ""}" style="width:${memPct.toFixed(1)}%"></div>
+              </div>
             </div>
             <span class="bento-sub num">已用 ${formatBytes(snap.memory_used_bytes)}${escapeHtml(swapNote)}</span>
           </article>
@@ -1757,7 +1879,7 @@
         <div class="status-bento-row-2">
           <article class="bento-card">
             <div class="bento-head">
-              <span class="bento-label">本地磁盘</span>
+              <span class="bento-label"><span class="bento-dot ${primaryDiskWarn ? "amber" : ""}" aria-hidden="true"></span>本地磁盘</span>
               <span class="bento-chip num">${escapeHtml(diskChip)}</span>
             </div>
             <div class="bento-kpi-line">
@@ -1768,14 +1890,14 @@
 
           <article class="bento-card">
             <div class="bento-head">
-              <span class="bento-label">实时网络</span>
+              <span class="bento-label"><span class="bento-dot" aria-hidden="true"></span>实时网络</span>
               <span class="bento-chip">${escapeHtml(snap.net_interface || "网络")}</span>
             </div>
             <div class="bento-kpi-line">
               <span class="bento-kpi num">↓ ${escapeHtml(formatSpeed(snap.net_rx_bytes_per_sec))}</span>
             </div>
             ${buildNetSparkSvg(snap.net_history_kib)}
-            <span class="bento-sub num">上传 ↑ ${escapeHtml(formatSpeed(snap.net_tx_bytes_per_sec))} · 采样耗时 ${snap.sample_duration_ms} ms</span>
+            <span class="bento-sub num">上传 ↑ ${escapeHtml(formatSpeed(snap.net_tx_bytes_per_sec))}</span>
           </article>
         </div>
       </div>
@@ -1784,7 +1906,7 @@
         <div class="proc-card-head">
           <div class="proc-head-left">
             <h2 class="proc-title num">活跃进程（共 ${snap.process_count} 个）</h2>
-            <span class="proc-live-note">按需 1.5 秒增量刷新 · 切页即停、关窗 0 MB</span>
+            <span class="proc-live-note">每 1.5 秒实时刷新</span>
           </div>
           <div class="seg-switch" role="tablist" aria-label="进程排序">
             <button class="seg-switch-btn ${state.statusProcSort === "mem" ? "active" : ""}" type="button" data-status-sort="mem">按内存</button>
@@ -1799,6 +1921,7 @@
         </div>
         <div>${procRowsHtml}</div>
       </section>`;
+    syncLoadedNativeIcons(container);
   }
 
   // =========================================================================
@@ -1835,7 +1958,7 @@
             <span class="check-row-title" title="${escapeHtml(path)}">${escapeHtml(baseName(path))}</span>
             <span class="check-row-path mono" title="${escapeHtml(path)}">${escapeHtml(path)}</span>
           </div>
-          <div class="row-hover-actions" style="opacity:1;">
+          <div class="row-hover-actions always-visible">
             <button class="btn btn-xs btn-ghost" type="button" data-reveal-path="${escapeHtml(path)}">定位</button>
             <button class="btn btn-xs btn-danger-soft" type="button" data-remove-whitelist="${escapeHtml(path)}">移除</button>
           </div>
@@ -2400,9 +2523,41 @@
         const row = cb.closest(".rail-row, .treemap-tile");
         if (row) row.classList.toggle("is-selected", checked);
       });
+    if (scope === "clean" || scope === "purge") {
+      syncSelectionPresetButtons(scope);
+    } else if (scope === "uninstall") {
+      renderUninstallPanel();
+    }
   }
 
   function bindStaticEvents() {
+    // 捕获原生应用图标加载成功/失败事件（零闪烁切换真实彩色图标，失败平滑退回字母徽标）
+    document.addEventListener(
+      "load",
+      (ev) => {
+        const el = ev.target;
+        if (!el || el.tagName !== "IMG") return;
+        if (el.classList.contains("app-icon-img") || el.classList.contains("proc-icon-img")) {
+          const wrap = el.closest(".app-icon-wrap, .proc-icon-wrap");
+          if (wrap) wrap.classList.add("icon-loaded");
+        }
+      },
+      true,
+    );
+    document.addEventListener(
+      "error",
+      (ev) => {
+        const el = ev.target;
+        if (!el || el.tagName !== "IMG") return;
+        if (el.classList.contains("app-icon-img") || el.classList.contains("proc-icon-img")) {
+          const wrap = el.closest(".app-icon-wrap, .proc-icon-wrap");
+          if (wrap) wrap.classList.remove("icon-loaded");
+          el.remove();
+        }
+      },
+      true,
+    );
+
     // 顶部空白区域拖拽移动原生窗口（macOS 无边框一体标题栏体验）
     const dragRegion = document.getElementById("app-drag-region");
     if (dragRegion) {
@@ -2728,6 +2883,10 @@
             type: "launch_native_uninstaller",
             app_id: btn.dataset.launchNativeUninstall,
           });
+          return;
+        }
+        if (btn.dataset.openUninstallConfirm) {
+          openConfirmModal();
           return;
         }
         if (btn.dataset.appSelectMain) {

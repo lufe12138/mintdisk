@@ -113,6 +113,9 @@ pub struct PlatformAppRecord {
     pub modified_epoch_secs: Option<i64>,
     /// 是否属于当前用户目录安装（macOS `~/Applications` 或 Windows `HKCU`）。
     pub is_user_scope: bool,
+    /// 原生应用图标来源（macOS 为 `.app` 路径，Windows 为注册表 `DisplayIcon` 或可执行文件路径）。
+    #[serde(default)]
+    pub icon_path: Option<String>,
 }
 
 /// 静态/准静态硬件与系统概览信息（只读）。
@@ -158,6 +161,8 @@ pub struct RawProcessSample {
     pub memory_bytes: u64,
     /// 进程累计 CPU 耗时（纳秒），供跨采样做差计算 `% CPU`。
     pub cpu_time_ns: u64,
+    /// 进程关联的可执行文件或 macOS 所属 `.app` 包路径（供实时进程表懒加载原生应用图标）。
+    pub executable_path: Option<PathBuf>,
 }
 
 /// 跨平台单次原始系统状态快照（纯只读，无任何后台驻留）。

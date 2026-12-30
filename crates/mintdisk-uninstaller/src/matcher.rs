@@ -710,6 +710,8 @@ mod tests {
             is_user_scope: false,
             can_trash_main_app: true,
             has_native_uninstaller: false,
+            icon_path: None,
+            icon_url: None,
         };
 
         let (items, skipped) =
@@ -755,6 +757,8 @@ mod tests {
             is_user_scope: false,
             can_trash_main_app: false,
             has_native_uninstaller: true,
+            icon_path: None,
+            icon_url: None,
         };
 
         let (items, _skipped) =
@@ -780,6 +784,8 @@ mod tests {
             is_user_scope: true,
             can_trash_main_app: false,
             has_native_uninstaller: false,
+            icon_path: None,
+            icon_url: None,
         };
         let (generic_items, _) = scan_win_appdata_residuals(
             Some(&roaming),

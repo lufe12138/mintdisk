@@ -10,5 +10,6 @@ repository.workspace = true
 mintdisk-core = { path = "../mintdisk-core" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+png.workspace = true
 windows.workspace = true
 windows-core.workspace = true

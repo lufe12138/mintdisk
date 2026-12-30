@@ -16,12 +16,14 @@ use mintdisk_uninstaller::{
     list_installed_apps,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 const MAX_CHILDREN_PER_VIEW: usize = 200;
+const MAX_CACHED_ICONS: usize = 512;
 
 /// 前端发送给 Rust 后端的命令消息。
 #[derive(Debug, Deserialize)]
@@ -276,6 +278,8 @@ pub struct BridgeState {
     pub monitor_cancel: Arc<Mutex<Option<ScanCancelToken>>>,
     pub last_analysis: Arc<Mutex<Option<AnalysisReport>>>,
     pub last_apps: Arc<Mutex<Vec<AppEntry>>>,
+    pub icon_sources: Arc<Mutex<HashMap<String, String>>>,
+    pub icon_cache: Arc<Mutex<HashMap<String, Option<Vec<u8>>>>>,
 }
 
 impl BridgeState {
@@ -290,7 +294,41 @@ impl BridgeState {
             monitor_cancel: Arc::new(Mutex::new(None)),
             last_analysis: Arc::new(Mutex::new(None)),
             last_apps: Arc::new(Mutex::new(Vec::new())),
+            icon_sources: Arc::new(Mutex::new(HashMap::new())),
+            icon_cache: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// 为原生图标来源注册确定性安全键（同一应用/进程在多次刷新间 URL 恒定，彻底避免闪烁并命中缓存）。
+    pub fn register_icon_source(&self, source: &str) -> Option<String> {
+        let trimmed = source.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let key = format!("ic_{:016x}", fnv1a_64(trimmed.as_bytes()));
+        let mut sources = self.icon_sources.lock().unwrap();
+        if sources.len() >= MAX_CACHED_ICONS * 2 && !sources.contains_key(&key) {
+            sources.clear();
+        }
+        sources
+            .entry(key.clone())
+            .or_insert_with(|| trimmed.to_string());
+        Some(format!("./app-icon/{key}"))
+    }
+
+    /// 按需懒提取并缓存原生应用图标 PNG 字节（绝不接受任意外部路径参数，只读取已登记键）。
+    pub fn resolve_icon_png(&self, key: &str) -> Option<Vec<u8>> {
+        if let Some(cached) = self.icon_cache.lock().unwrap().get(key) {
+            return cached.clone();
+        }
+        let source = self.icon_sources.lock().unwrap().get(key).cloned()?;
+        let extracted = extract_platform_icon_png(&source);
+        let mut cache = self.icon_cache.lock().unwrap();
+        if cache.len() >= MAX_CACHED_ICONS {
+            cache.clear();
+        }
+        cache.insert(key.to_string(), extracted.clone());
+        extracted
     }
 
     /// 取消当前正在运行的扫描、批量任务及按需系统监控线程（关窗时确保 0 后台线程）。
@@ -500,7 +538,17 @@ impl BridgeState {
                 let token = self.begin_cancellable_task();
                 let state = self.clone();
                 std::thread::spawn(move || {
-                    let report = list_installed_apps(Some(&token));
+                    let mut report = list_installed_apps(Some(&token));
+                    for app in &mut report.apps {
+                        let source = app
+                            .icon_path
+                            .as_deref()
+                            .map(str::to_string)
+                            .or_else(|| app.install_path.as_ref().map(|p| p.display().to_string()));
+                        if let Some(src) = source {
+                            app.icon_url = state.register_icon_source(&src);
+                        }
+                    }
                     *state.last_apps.lock().unwrap() = report.apps.clone();
                     emit(BackendEvent::AppsList { report });
                 });
@@ -572,13 +620,15 @@ impl BridgeState {
                 self.stop_monitor();
                 let token = ScanCancelToken::new();
                 *self.monitor_cancel.lock().unwrap() = Some(token.clone());
+                let state = self.clone();
                 std::thread::spawn(move || {
                     let mut sampler = MonitorSampler::new();
                     // 首次立即返回硬件、内存、磁盘与进程快照，350ms 后补一次差值刷新实时 CPU/网速，随后每 1.5s 增量采样
-                    let first = sampler.sample();
+                    let mut first = sampler.sample();
                     if token.is_cancelled() {
                         return;
                     }
+                    attach_process_icons(&state, &mut first);
                     emit(BackendEvent::MonitorSnapshot { snapshot: first });
 
                     if !sleep_cancellable(&token, std::time::Duration::from_millis(350)) {
@@ -588,10 +638,11 @@ impl BridgeState {
                         if token.is_cancelled() {
                             break;
                         }
-                        let snap = sampler.sample();
+                        let mut snap = sampler.sample();
                         if token.is_cancelled() {
                             break;
                         }
+                        attach_process_icons(&state, &mut snap);
                         emit(BackendEvent::MonitorSnapshot { snapshot: snap });
                         if !sleep_cancellable(&token, std::time::Duration::from_millis(1500)) {
                             break;
@@ -893,6 +944,40 @@ fn build_quick_targets(home: &Path, code_dir: &Path) -> Vec<QuickTarget> {
     }
 
     targets
+}
+
+fn attach_process_icons(state: &BridgeState, snapshot: &mut SystemStatusSnapshot) {
+    for proc_item in &mut snapshot.top_processes {
+        if let Some(path) = &proc_item.executable_path {
+            let src = path.display().to_string();
+            proc_item.icon_url = state.register_icon_source(&src);
+        }
+    }
+}
+
+fn extract_platform_icon_png(source: &str) -> Option<Vec<u8>> {
+    #[cfg(target_os = "macos")]
+    {
+        mintdisk_platform_mac::extract_icon_png(source, 64)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        mintdisk_platform_win::extract_icon_png(source)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = source;
+        None
+    }
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
 }
 
 fn list_local_disk_volumes() -> Vec<DiskVolumeInfo> {

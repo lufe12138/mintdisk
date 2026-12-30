@@ -18,6 +18,12 @@ pub struct AppEntry {
     /// macOS `.app` 主程序包可直接经 `PathGuard` 移入废纸篓；Windows 优先启动官方卸载程序。
     pub can_trash_main_app: bool,
     pub has_native_uninstaller: bool,
+    /// 原生应用图标路径/规范（供桌面端按需懒提取并缓存，不直接暴露给前端 URL 参数）。
+    #[serde(default)]
+    pub icon_path: Option<String>,
+    /// 桌面端内嵌协议暴露的安全图标地址（如 `./app-icon/ic_...`）。
+    #[serde(default)]
+    pub icon_url: Option<String>,
 }
 
 impl AppEntry {
@@ -49,6 +55,8 @@ impl AppEntry {
             is_user_scope: rec.is_user_scope,
             can_trash_main_app,
             has_native_uninstaller,
+            icon_path: rec.icon_path,
+            icon_url: None,
         }
     }
 }

@@ -13,6 +13,7 @@ mintdisk-core = { path = "../mintdisk-core" }
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true
 objc2.workspace = true
+objc2-app-kit.workspace = true
 objc2-foundation.workspace = true
 
 [dev-dependencies]

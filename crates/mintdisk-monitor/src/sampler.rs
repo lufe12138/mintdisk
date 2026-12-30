@@ -102,6 +102,8 @@ impl MonitorSampler {
                 name: proc.name.clone(),
                 memory_bytes: proc.memory_bytes,
                 cpu_percent: (cpu_pct * 10.0).round() / 10.0,
+                executable_path: proc.executable_path.clone(),
+                icon_url: None,
             });
         }
         self.prev_proc_cpu_ns = next_proc_map;
@@ -289,6 +291,7 @@ mod tests {
                 name: "demo_worker".to_string(),
                 memory_bytes: 256 * 1024 * 1024,
                 cpu_time_ns: proc_ns,
+                executable_path: None,
             }],
         };
 

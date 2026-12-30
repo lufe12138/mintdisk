@@ -1387,6 +1387,7 @@ dependencies = [
  "libc",
  "mintdisk-core",
  "objc2",
+ "objc2-app-kit",
  "objc2-foundation",
  "tempfile",
 ]
@@ -1396,6 +1397,7 @@ name = "mintdisk-platform-win"
 version = "0.1.0"
 dependencies = [
  "mintdisk-core",
+ "png",
  "windows",
  "windows-core",
 ]

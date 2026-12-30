@@ -1,5 +1,6 @@
 use mintdisk_core::{DiskVolumeInfo, SystemHardwareInfo};
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 /// 单个活跃进程的资源快照条目。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -8,6 +9,12 @@ pub struct ProcessUsageItem {
     pub name: String,
     pub memory_bytes: u64,
     pub cpu_percent: f64,
+    /// 关联的本地应用包或可执行文件路径（供桌面端按需提取原生图标）。
+    #[serde(default)]
+    pub executable_path: Option<PathBuf>,
+    /// 桌面端安全图标地址（如 `./app-icon/ic_...`）。
+    #[serde(default)]
+    pub icon_url: Option<String>,
 }
 
 /// 推给前端状态看板与 CLI 的一次实时系统健康快照（按需采样，关窗即停）。

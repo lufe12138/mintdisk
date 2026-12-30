@@ -24,15 +24,27 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 dirs = "6"
 libc = "0.2"
 objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSBitmapImageRep",
+    "NSGraphics",
+    "NSGraphicsContext",
+    "NSImage",
+    "NSImageRep",
+    "NSWorkspace",
+    "objc2-core-foundation",
+] }
 objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
     "NSData",
     "NSDictionary",
     "NSError",
     "NSFileManager",
+    "NSGeometry",
     "NSPropertyList",
     "NSString",
     "NSURL",
+    "objc2-core-foundation",
 ] }
 png = "0.18"
 rfd = "0.18"
@@ -43,6 +55,7 @@ tempfile = "3"
 thiserror = "2"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_Storage_FileSystem",

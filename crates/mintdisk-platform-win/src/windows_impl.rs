@@ -15,10 +15,14 @@ use windows::Win32::Foundation::{
     CloseHandle, E_ABORT, E_ACCESSDENIED, ERROR_NO_MORE_ITEMS, ERROR_SHARING_VIOLATION,
     ERROR_SUCCESS, FILETIME, HANDLE, RPC_E_CHANGED_MODE, S_FALSE, S_OK,
 };
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
+    DeleteObject, GetDIBits, GetObjectW, HBITMAP, HDC, HGDIOBJ,
+};
 use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
 use windows::Win32::Storage::FileSystem::{
-    GetCompressedFileSizeW, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
-    GetVolumeInformationW, INVALID_FILE_SIZE,
+    FILE_FLAGS_AND_ATTRIBUTES, GetCompressedFileSizeW, GetDiskFreeSpaceExW, GetDriveTypeW,
+    GetLogicalDrives, GetVolumeInformationW, INVALID_FILE_SIZE,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
@@ -38,15 +42,19 @@ use windows::Win32::System::SystemInformation::{
     GetSystemInfo, GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX, SYSTEM_INFO,
 };
 use windows::Win32::System::Threading::{
-    GetProcessTimes, GetSystemTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetProcessTimes, GetSystemTimes, OpenProcess, PROCESS_NAME_FORMAT,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Shell::{
-    FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING,
-    FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FileOperation, IFileOperation,
+    ExtractIconExW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+    FOF_WANTNUKEWARNING, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FileOperation, IFileOperation,
     IFileOperationProgressSink, IFileOperationProgressSink_Impl, IShellItem,
-    SHCreateItemFromParsingName, ShellExecuteW, TSF_DELETE_RECYCLE_IF_POSSIBLE,
+    SHCreateItemFromParsingName, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGetFileInfoW,
+    ShellExecuteW, TSF_DELETE_RECYCLE_IF_POSSIBLE,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{
+    DestroyIcon, GetIconInfo, HICON, ICONINFO, SW_SHOWNORMAL,
+};
 use windows_core::{HRESULT, PCWSTR, PWSTR, Ref, implement};
 
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
@@ -636,6 +644,7 @@ fn enumerate_uninstall_view(
 
         let version = reg_read_string(child_handle, "DisplayVersion");
         let publisher = reg_read_string(child_handle, "Publisher");
+        let display_icon = reg_read_string(child_handle, "DisplayIcon");
         let estimated_kb = reg_read_dword(child_handle, "EstimatedSize").unwrap_or(0);
         let estimated_bytes = u64::from(estimated_kb).saturating_mul(1024);
 
@@ -649,6 +658,13 @@ fn enumerate_uninstall_view(
             continue;
         }
 
+        let icon_path = resolve_win_app_icon_source(
+            display_icon.as_deref(),
+            uninstall_cmd.as_deref(),
+            install_loc.as_deref(),
+            &display_name,
+        );
+
         out.push(PlatformAppRecord {
             id: format!("{tag}:{key_name}"),
             name: display_name,
@@ -660,6 +676,7 @@ fn enumerate_uninstall_view(
             estimated_bytes,
             modified_epoch_secs: None,
             is_user_scope,
+            icon_path,
         });
     }
 }
@@ -1099,11 +1116,14 @@ fn query_win_processes() -> Vec<RawProcessSample> {
                     0
                 };
 
+                let executable_path = query_win_process_image_path(proc_handle);
+
                 out.push(RawProcessSample {
                     pid,
                     name,
                     memory_bytes,
                     cpu_time_ns,
+                    executable_path,
                 });
             }
         }
@@ -1115,4 +1135,303 @@ fn query_win_processes() -> Vec<RawProcessSample> {
     }
 
     out
+}
+
+fn query_win_process_image_path(proc_handle: HANDLE) -> Option<PathBuf> {
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: proc_handle 拥有 PROCESS_QUERY_LIMITED_INFORMATION 权限，buf 为有效 UTF-16 缓冲区。
+    let ok = unsafe {
+        QueryFullProcessImageNameW(
+            proc_handle,
+            PROCESS_NAME_FORMAT(0),
+            PWSTR::from_raw(buf.as_mut_ptr()),
+            &mut len,
+        )
+    };
+    if ok.is_err() || len == 0 {
+        return None;
+    }
+    let path_str = String::from_utf16_lossy(&buf[..len as usize]);
+    if path_str.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(path_str))
+    }
+}
+
+fn resolve_win_app_icon_source(
+    display_icon: Option<&str>,
+    uninstall_cmd: Option<&str>,
+    install_loc: Option<&Path>,
+    app_name: &str,
+) -> Option<String> {
+    if let Some(raw) = display_icon.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(raw.to_string());
+    }
+    if let Some(cmd) = uninstall_cmd
+        && let Some((exe, _)) = split_windows_command(cmd)
+    {
+        let expanded = expand_simple_env_vars(&exe);
+        let low = expanded.to_ascii_lowercase();
+        if low.ends_with(".exe")
+            && !low.ends_with("msiexec.exe")
+            && !low.ends_with("rundll32.exe")
+            && Path::new(&expanded).is_file()
+        {
+            return Some(expanded);
+        }
+    }
+    if let Some(dir) = install_loc
+        && dir.is_dir()
+        && let Ok(entries) = fs::read_dir(dir)
+    {
+        let app_low = app_name.to_ascii_lowercase();
+        let mut fallback_exe: Option<PathBuf> = None;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+            {
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if stem.contains("unins") || stem.contains("setup") || stem.contains("update") {
+                    continue;
+                }
+                if !stem.is_empty() && app_low.contains(&stem) {
+                    return Some(path.display().to_string());
+                }
+                if fallback_exe.is_none() {
+                    fallback_exe = Some(path);
+                }
+            }
+        }
+        if let Some(fb) = fallback_exe {
+            return Some(fb.display().to_string());
+        }
+    }
+    None
+}
+
+struct IconGuard(HICON);
+impl Drop for IconGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: 释放本守卫拥有的有效 HICON 句柄。
+            let _ = unsafe { DestroyIcon(self.0) };
+        }
+    }
+}
+
+struct GdiObjGuard(HGDIOBJ);
+impl Drop for GdiObjGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: 释放本守卫拥有的 GDI 位图对象。
+            let _ = unsafe { DeleteObject(self.0) };
+        }
+    }
+}
+
+struct DcGuard(HDC);
+impl Drop for DcGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: 释放本守卫创建的兼容内存 DC。
+            let _ = unsafe { DeleteDC(self.0) };
+        }
+    }
+}
+
+fn parse_icon_spec(raw: &str) -> Option<(String, i32)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // 处理形如 `"C:\Path\App.exe",0` 或 `C:\Path\App.exe,-101` 的注册表 DisplayIcon 字符串
+    let (path_part, index) = if let Some(rest) = trimmed.strip_prefix('"') {
+        if let Some(end_q) = rest.find('"') {
+            let p = &rest[..end_q];
+            let tail = rest[end_q + 1..].trim();
+            let idx = tail
+                .strip_prefix(',')
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .unwrap_or(0);
+            (p, idx)
+        } else {
+            (rest, 0)
+        }
+    } else if let Some((left, right)) = trimmed.rsplit_once(',')
+        && let Ok(idx) = right.trim().parse::<i32>()
+    {
+        (left.trim(), idx)
+    } else {
+        (trimmed, 0)
+    };
+
+    let expanded = expand_simple_env_vars(path_part.trim_matches('"').trim());
+    if expanded.is_empty() {
+        None
+    } else {
+        Some((expanded, index))
+    }
+}
+
+/// 从 Windows 注册表 `DisplayIcon` 或 `.exe` / `.ico` / `.dll` 提取真实彩色应用图标并编码为 PNG 字节。
+pub fn extract_icon_png(icon_spec: &str) -> Option<Vec<u8>> {
+    let (path_str, icon_index) = parse_icon_spec(icon_spec)?;
+    let path = Path::new(&path_str);
+    if !path.is_file() {
+        return None;
+    }
+
+    // 极少数现代应用在 DisplayIcon 中直接指向 PNG 文件
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"))
+        && let Ok(meta) = fs::metadata(path)
+        && meta.len() <= 2 * 1024 * 1024
+        && let Ok(bytes) = fs::read(path)
+        && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+    {
+        return Some(bytes);
+    }
+
+    let wide = to_wide_nul(&path_str);
+    let mut hicon = HICON::default();
+    // SAFETY: wide 为以 NUL 结尾的 UTF-16 路径，提取 1 个大图标句柄。
+    let extracted = unsafe {
+        ExtractIconExW(
+            PCWSTR::from_raw(wide.as_ptr()),
+            icon_index,
+            Some(&mut hicon),
+            None,
+            1,
+        )
+    };
+
+    if extracted == 0 || hicon.is_invalid() {
+        let mut sfi = SHFILEINFOW::default();
+        // SAFETY: 回退调用 SHGetFileInfoW 获取外壳关联图标。
+        let res = unsafe {
+            SHGetFileInfoW(
+                PCWSTR::from_raw(wide.as_ptr()),
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+                Some(&mut sfi),
+                std::mem::size_of::<SHFILEINFOW>() as u32,
+                SHGFI_ICON | SHGFI_LARGEICON,
+            )
+        };
+        if res == 0 || sfi.hIcon.is_invalid() {
+            return None;
+        }
+        hicon = sfi.hIcon;
+    }
+    let _icon_guard = IconGuard(hicon);
+
+    hicon_to_png(hicon)
+}
+
+fn hicon_to_png(hicon: HICON) -> Option<Vec<u8>> {
+    let mut icon_info = ICONINFO::default();
+    // SAFETY: hicon 为有效图标句柄，GetIconInfo 返回的位图句柄将由守卫释放。
+    if unsafe { GetIconInfo(hicon, &mut icon_info) }.is_err() {
+        return None;
+    }
+    let _color_guard = GdiObjGuard(HGDIOBJ(icon_info.hbmColor.0));
+    let _mask_guard = GdiObjGuard(HGDIOBJ(icon_info.hbmMask.0));
+
+    if icon_info.hbmColor.is_invalid() {
+        return None;
+    }
+
+    let mut bmp = BITMAP::default();
+    // SAFETY: 读取颜色位图宽高。
+    let obj_rc = unsafe {
+        GetObjectW(
+            HGDIOBJ(icon_info.hbmColor.0),
+            std::mem::size_of::<BITMAP>() as i32,
+            Some((&mut bmp as *mut BITMAP).cast()),
+        )
+    };
+    if obj_rc == 0 || bmp.bmWidth <= 0 || bmp.bmHeight <= 0 || bmp.bmWidth > 512 || bmp.bmHeight > 512 {
+        return None;
+    }
+
+    let width = bmp.bmWidth as usize;
+    let height = bmp.bmHeight as usize;
+    let hdc = unsafe { CreateCompatibleDC(None) };
+    if hdc.is_invalid() {
+        return None;
+    }
+    let _dc_guard = DcGuard(hdc);
+
+    let mut bgra = read_bitmap_bgra(hdc, icon_info.hbmColor, width, height)?;
+
+    // 兼容传统无 Alpha 通道（Alpha 全 0）的 24 位图标：从 hbmMask 还原透明蒙版
+    let has_any_alpha = bgra.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
+    if !has_any_alpha
+        && !icon_info.hbmMask.is_invalid()
+        && let Some(mask_bgra) = read_bitmap_bgra(hdc, icon_info.hbmMask, width, height)
+    {
+        for (px, mpx) in bgra
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(mask_bgra.as_chunks::<4>().0.iter())
+        {
+            px[3] = if mpx[0] == 0 { 255 } else { 0 };
+        }
+    }
+
+    // BGRA -> RGBA
+    for px in bgra.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width as u32, height as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().ok()?;
+        writer.write_image_data(&bgra).ok()?;
+    }
+    Some(out)
+}
+
+fn read_bitmap_bgra(hdc: HDC, hbm: HBITMAP, width: usize, height: usize) -> Option<Vec<u8>> {
+    let mut bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width as i32,
+            // 负高度请求自顶向下的像素排列，直接匹配 PNG 扫描行顺序
+            biHeight: -(height as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..BITMAPINFOHEADER::default()
+        },
+        ..BITMAPINFO::default()
+    };
+    let mut buf = vec![0u8; width * height * 4];
+    // SAFETY: buf 尺寸精确等于 width * height * 4 字节，bmiHeader 已按 MSDN 初始化。
+    let scanlines = unsafe {
+        GetDIBits(
+            hdc,
+            hbm,
+            0,
+            height as u32,
+            Some(buf.as_mut_ptr().cast()),
+            &mut bmi,
+            DIB_RGB_COLORS,
+        )
+    };
+    if scanlines == 0 { None } else { Some(buf) }
 }

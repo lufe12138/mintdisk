@@ -3,10 +3,16 @@ use mintdisk_core::{
     RawMemorySample, RawNetSample, RawProcessSample, RawSystemSample, SystemHardwareInfo,
     TrashError,
 };
+use objc2::AnyThread;
+use objc2::rc::autoreleasepool;
 use objc2::runtime::AnyObject;
+use objc2_app_kit::{
+    NSBitmapImageFileType, NSBitmapImageRep, NSCalibratedRGBColorSpace, NSCompositingOperation,
+    NSGraphicsContext, NSWorkspace,
+};
 use objc2_foundation::{
-    NSData, NSDictionary, NSFileManager, NSPropertyListMutabilityOptions,
-    NSPropertyListSerialization, NSString, NSURL,
+    NSData, NSDictionary, NSFileManager, NSPoint, NSPropertyListMutabilityOptions,
+    NSPropertyListSerialization, NSRect, NSSize, NSString, NSURL,
 };
 use std::collections::HashSet;
 use std::ffi::CString;
@@ -331,6 +337,7 @@ fn read_app_bundle_record(app_path: &Path, is_user_scope: bool) -> Option<Platfo
         estimated_bytes: 0,
         modified_epoch_secs,
         is_user_scope,
+        icon_path: Some(app_path.display().to_string()),
     })
 }
 
@@ -758,16 +765,104 @@ fn query_mac_processes() -> Vec<RawProcessSample> {
 
         let total_mach = u128::from(info.pti_total_user).saturating_add(u128::from(info.pti_total_system));
         let cpu_time_ns = ((total_mach * numer) / denom) as u64;
+        let executable_path = resolve_mac_process_icon_path(pid);
 
         out.push(RawProcessSample {
             pid: pid as u32,
             name,
             memory_bytes: info.pti_resident_size,
             cpu_time_ns,
+            executable_path,
         });
     }
 
     out
+}
+
+/// 根据进程 PID 解析其可执行文件路径；若属于 `.app` 应用程序包，则自动向上归属至 `.app` 根路径以便提取真实彩色应用图标。
+fn resolve_mac_process_icon_path(pid: i32) -> Option<PathBuf> {
+    let mut path_buf = [0u8; 4096];
+    // SAFETY: path_buf 为有效定长字节缓冲区，长度传入 buffersize。
+    let len = unsafe {
+        libc::proc_pidpath(pid, path_buf.as_mut_ptr().cast(), path_buf.len() as u32)
+    };
+    if len <= 0 {
+        return None;
+    }
+    let slice = &path_buf[..(len as usize).min(path_buf.len())];
+    let raw = String::from_utf8_lossy(slice).trim().to_string();
+    if raw.is_empty() {
+        return None;
+    }
+    if let Some(pos) = raw.find(".app/") {
+        return Some(PathBuf::from(&raw[..pos + 4]));
+    }
+    if raw.ends_with(".app") {
+        return Some(PathBuf::from(raw));
+    }
+    Some(PathBuf::from(raw))
+}
+
+/// 通过 macOS `NSWorkspace::iconForFile` 提取 `.app` 或文件的真实彩色原生图标，并缩放绘制为指定尺寸 PNG 字节。
+pub fn extract_icon_png(path_str: &str, size_px: u32) -> Option<Vec<u8>> {
+    let trimmed = path_str.trim();
+    if trimmed.is_empty() || !Path::new(trimmed).exists() {
+        return None;
+    }
+    let dim = size_px.clamp(16, 256) as isize;
+
+    autoreleasepool(|_| {
+        let ns_path = NSString::from_str(trimmed);
+        let workspace = NSWorkspace::sharedWorkspace();
+        let icon = workspace.iconForFile(&ns_path);
+
+        // SAFETY: planes 传入 null 由 AppKit 分配托管位图缓冲区，参数符合 32-bit RGBA 规范。
+        let rep = unsafe {
+            NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                NSBitmapImageRep::alloc(),
+                std::ptr::null_mut(),
+                dim,
+                dim,
+                8,
+                4,
+                true,
+                false,
+                NSCalibratedRGBColorSpace,
+                dim * 4,
+                32,
+            )
+        }?;
+
+        let ctx = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep)?;
+        NSGraphicsContext::saveGraphicsState_class();
+        NSGraphicsContext::setCurrentContext(Some(&ctx));
+
+        let dst = NSRect::new(
+            NSPoint::new(0.0, 0.0),
+            NSSize::new(dim as f64, dim as f64),
+        );
+        let src_zero = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0));
+        icon.drawInRect_fromRect_operation_fraction(
+            dst,
+            src_zero,
+            NSCompositingOperation::Copy,
+            1.0,
+        );
+        ctx.flushGraphics();
+        NSGraphicsContext::restoreGraphicsState_class();
+
+        let empty_props = NSDictionary::new();
+        // SAFETY: PNG 编码无需额外属性，空字典有效。
+        let png_data = unsafe {
+            rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &empty_props)
+        }?;
+        let bytes = png_data.to_vec();
+        if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Some(bytes)
+        } else {
+            None
+        }
+    })
 }
 
 #[cfg(test)]
@@ -815,5 +910,21 @@ mod tests {
         let info_b = inspect_file_metadata(&hard).expect("inspect hard");
         assert_eq!(info_a.device_id, info_b.device_id);
         assert_eq!(info_a.inode, info_b.inode);
+    }
+
+    #[test]
+    fn extract_icon_png_returns_valid_png_for_system_app() {
+        let candidate = [
+            "/System/Applications/Calculator.app",
+            "/System/Library/CoreServices/Finder.app",
+            "/Applications/Safari.app",
+        ]
+        .into_iter()
+        .find(|p| Path::new(p).exists())
+        .expect("at least one built-in macOS app exists");
+
+        let png = extract_icon_png(candidate, 64).expect("extracted icon PNG");
+        assert!(png.len() > 200);
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 }

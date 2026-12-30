@@ -10,7 +10,7 @@ use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::{Icon, Theme, WindowBuilder};
 use wry::WebViewBuilder;
-use wry::http::header::CONTENT_TYPE;
+use wry::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use wry::http::{Request, Response, StatusCode};
 
 const INDEX_HTML: &[u8] = include_bytes!("../ui/index.html");
@@ -36,8 +36,8 @@ pub fn run_gui(paths: AppPaths, logger: AppLogger, config: AppConfig) -> ExitCod
         ThemeMode::System => None,
     };
     let initial_bg: (u8, u8, u8, u8) = match config.theme {
-        ThemeMode::Light => (244, 247, 251, 255),
-        ThemeMode::Dark | ThemeMode::System => (11, 17, 26, 255),
+        ThemeMode::Light => (242, 244, 247, 255),
+        ThemeMode::Dark | ThemeMode::System => (16, 20, 26, 255),
     };
 
     let state = BridgeState::new(paths, logger.clone(), config);
@@ -73,9 +73,12 @@ pub fn run_gui(paths: AppPaths, logger: AppLogger, config: AppConfig) -> ExitCod
     };
 
     let ipc_proxy = proxy.clone();
+    let proto_state = state.clone();
     let builder = WebViewBuilder::new()
         .with_background_color(initial_bg)
-        .with_custom_protocol("mintdisk".into(), |_id, req| serve_embedded_asset(req))
+        .with_custom_protocol("mintdisk".into(), move |_id, req| {
+            serve_embedded_asset(req, &proto_state)
+        })
         .with_url("mintdisk://localhost/")
         .with_ipc_handler(move |req| {
             let _ = ipc_proxy.send_event(UserEvent::IpcRaw(req.into_body()));
@@ -187,8 +190,31 @@ pub fn run_gui(paths: AppPaths, logger: AppLogger, config: AppConfig) -> ExitCod
     });
 }
 
-fn serve_embedded_asset(req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+fn serve_embedded_asset(
+    req: Request<Vec<u8>>,
+    state: &BridgeState,
+) -> Response<Cow<'static, [u8]>> {
     let path = req.uri().path();
+    if let Some(key) = path.strip_prefix("/app-icon/") {
+        let valid_key = !key.is_empty()
+            && key.len() <= 32
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        if valid_key && let Some(png_bytes) = state.resolve_icon_png(key) {
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(CONTENT_TYPE, "image/png")
+                .header(CACHE_CONTROL, "public, max-age=3600")
+                .body(Cow::Owned(png_bytes))
+                .unwrap_or_else(|_| Response::new(Cow::Borrowed(b"Internal Error".as_slice())));
+        }
+        return Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .body(Cow::Borrowed(b"".as_slice()))
+            .unwrap_or_else(|_| Response::new(Cow::Borrowed(b"".as_slice())));
+    }
+
     let (body, content_type, status): (&'static [u8], &'static str, StatusCode) = match path {
         "/" | "/index.html" => (INDEX_HTML, "text/html; charset=utf-8", StatusCode::OK),
         "/styles.css" => (STYLES_CSS, "text/css; charset=utf-8", StatusCode::OK),
