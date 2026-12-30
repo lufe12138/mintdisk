@@ -15,12 +15,17 @@ use mintdisk_uninstaller::{
     AppEntry, AppInspectReport, AppListReport, inspect_app_residuals, launch_native_uninstaller,
     list_installed_apps,
 };
+use mintdisk_updater::{
+    DownloadProgress, DownloadedInstaller, UpdateCheckResult, UpdateStatus, check_for_updates,
+    download_and_verify, launch_downloaded_installer, should_auto_check,
+    validate_https_release_url,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_CHILDREN_PER_VIEW: usize = 200;
 const MAX_CACHED_ICONS: usize = 512;
@@ -77,6 +82,16 @@ pub enum FrontendCommand {
         theme: ThemeMode,
         active_project_days: u32,
         old_installer_days: u32,
+        #[serde(default = "default_auto_update")]
+        check_updates_on_launch: bool,
+    },
+    CheckUpdates {
+        manual: bool,
+    },
+    DownloadUpdate,
+    InstallUpdate,
+    OpenReleaseUrl {
+        url: String,
     },
     LoadDiagnostics,
     ExportDiagnostics,
@@ -167,6 +182,16 @@ pub enum BackendEvent {
     },
     ExportDone {
         path: String,
+    },
+    UpdateCheckResult {
+        result: UpdateCheckResult,
+        manual: bool,
+    },
+    UpdateDownloadProgress {
+        progress: DownloadProgress,
+    },
+    UpdateDownloaded {
+        installer: DownloadedInstaller,
     },
     ActionNotice {
         scope: String,
@@ -280,8 +305,11 @@ pub struct BridgeState {
     pub config: Arc<Mutex<AppConfig>>,
     pub active_cancel: Arc<Mutex<Option<ScanCancelToken>>>,
     pub monitor_cancel: Arc<Mutex<Option<ScanCancelToken>>>,
+    pub update_cancel: Arc<Mutex<Option<ScanCancelToken>>>,
     pub last_analysis: Arc<Mutex<Option<AnalysisReport>>>,
     pub last_apps: Arc<Mutex<Vec<AppEntry>>>,
+    pub last_update_check: Arc<Mutex<Option<UpdateCheckResult>>>,
+    pub downloaded_installer: Arc<Mutex<Option<DownloadedInstaller>>>,
     pub icon_sources: Arc<Mutex<HashMap<String, String>>>,
     pub icon_cache: Arc<Mutex<HashMap<String, Option<Vec<u8>>>>>,
 }
@@ -296,8 +324,11 @@ impl BridgeState {
             config: Arc::new(Mutex::new(config)),
             active_cancel: Arc::new(Mutex::new(None)),
             monitor_cancel: Arc::new(Mutex::new(None)),
+            update_cancel: Arc::new(Mutex::new(None)),
             last_analysis: Arc::new(Mutex::new(None)),
             last_apps: Arc::new(Mutex::new(Vec::new())),
+            last_update_check: Arc::new(Mutex::new(None)),
+            downloaded_installer: Arc::new(Mutex::new(None)),
             icon_sources: Arc::new(Mutex::new(HashMap::new())),
             icon_cache: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -335,9 +366,12 @@ impl BridgeState {
         extracted
     }
 
-    /// 取消当前正在运行的扫描、批量任务及按需系统监控线程（关窗时确保 0 后台线程）。
+    /// 取消当前正在运行的扫描、批量任务、按需监控及更新下载线程（关窗时确保 0 后台线程）。
     pub fn cancel_active(&self) {
         if let Some(token) = self.active_cancel.lock().unwrap().take() {
+            token.cancel();
+        }
+        if let Some(token) = self.update_cancel.lock().unwrap().take() {
             token.cancel();
         }
         self.stop_monitor();
@@ -414,6 +448,15 @@ impl BridgeState {
             FrontendCommand::Init => {
                 emit(self.build_init_event());
                 emit(self.build_diagnostics_event());
+                // 启动时按需静默检查一次更新（严格遵守 24 小时冷却与开关，关窗零后台联网）
+                let (enabled, last_epoch) = {
+                    let cfg = self.config.lock().unwrap();
+                    (cfg.check_updates_on_launch, cfg.last_update_check_epoch)
+                };
+                let now_epoch = current_unix_epoch_secs();
+                if should_auto_check(enabled, last_epoch, now_epoch) {
+                    self.spawn_update_check(false, emit);
+                }
             }
             FrontendCommand::StartAnalyze {
                 path,
@@ -771,11 +814,13 @@ impl BridgeState {
                 theme,
                 active_project_days,
                 old_installer_days,
+                check_updates_on_launch,
             } => {
                 let mut cfg = self.config.lock().unwrap();
                 cfg.theme = theme;
                 cfg.active_project_days = active_project_days;
                 cfg.old_installer_days = old_installer_days;
+                cfg.check_updates_on_launch = check_updates_on_launch;
                 match cfg.save(&self.paths) {
                     Ok(()) => {
                         let snapshot = cfg.clone();
@@ -794,6 +839,115 @@ impl BridgeState {
                             message: format!("保存偏好设置失败: {err}"),
                         });
                     }
+                }
+            }
+            FrontendCommand::CheckUpdates { manual } => {
+                self.spawn_update_check(manual, emit);
+            }
+            FrontendCommand::DownloadUpdate => {
+                let asset_opt = self
+                    .last_update_check
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .filter(|r| r.status == UpdateStatus::Available)
+                    .and_then(|r| r.asset.clone());
+                let Some(asset) = asset_opt else {
+                    emit(BackendEvent::ActionError {
+                        scope: "diagnostics".to_string(),
+                        message: "当前没有可下载的新版本，请先点击「检查更新」".to_string(),
+                    });
+                    return;
+                };
+                let token = {
+                    let mut guard = self.update_cancel.lock().unwrap();
+                    if let Some(prev) = guard.take() {
+                        prev.cancel();
+                    }
+                    let next = ScanCancelToken::new();
+                    *guard = Some(next.clone());
+                    next
+                };
+                let state = self.clone();
+                let emit = Arc::new(emit);
+                let emit_prog = Arc::clone(&emit);
+                std::thread::spawn(move || {
+                    let updates_dir = state.paths.data_dir.join("updates");
+                    let progress_cb = move |progress: DownloadProgress| {
+                        emit_prog(BackendEvent::UpdateDownloadProgress { progress });
+                    };
+                    match download_and_verify(
+                        APP_VERSION,
+                        &asset,
+                        &updates_dir,
+                        Some(&token),
+                        Some(&progress_cb),
+                    ) {
+                        Ok(installer) => {
+                            state.logger.info(
+                                "updater",
+                                &format!(
+                                    "安装包下载并通过 SHA-256 校验: {} ({} B)",
+                                    installer.path.display(),
+                                    installer.size_bytes
+                                ),
+                            );
+                            *state.downloaded_installer.lock().unwrap() = Some(installer.clone());
+                            emit(BackendEvent::UpdateDownloaded { installer });
+                        }
+                        Err(err) => {
+                            state.logger.error("updater", &format!("下载更新失败: {err}"));
+                            emit(BackendEvent::ActionError {
+                                scope: "diagnostics".to_string(),
+                                message: format!("下载更新失败: {err}"),
+                            });
+                        }
+                    }
+                });
+            }
+            FrontendCommand::InstallUpdate => {
+                let installer = self.downloaded_installer.lock().unwrap().clone();
+                let Some(inst) = installer else {
+                    emit(BackendEvent::ActionError {
+                        scope: "diagnostics".to_string(),
+                        message: "尚未下载并通过校验的安装包，请先点击「下载并校验」".to_string(),
+                    });
+                    return;
+                };
+                let updates_dir = self.paths.data_dir.join("updates");
+                match launch_downloaded_installer(&inst.path, &updates_dir) {
+                    Ok(()) => {
+                        self.logger.info(
+                            "updater",
+                            &format!("已打开已校验安装包: {}", inst.path.display()),
+                        );
+                        emit(BackendEvent::ActionNotice {
+                            scope: "diagnostics".to_string(),
+                            message: "已打开更新安装包，请按系统安装向导完成升级（升级前可关闭 MintDisk 窗口）。".to_string(),
+                        });
+                    }
+                    Err(err) => {
+                        self.logger.error("updater", &format!("打开安装包失败: {err}"));
+                        emit(BackendEvent::ActionError {
+                            scope: "diagnostics".to_string(),
+                            message: err.to_string(),
+                        });
+                    }
+                }
+            }
+            FrontendCommand::OpenReleaseUrl { url } => {
+                if let Err(err) = validate_https_release_url(&url) {
+                    emit(BackendEvent::ActionError {
+                        scope: "diagnostics".to_string(),
+                        message: err.to_string(),
+                    });
+                    return;
+                }
+                if let Err(err) = open_external_url(&url) {
+                    emit(BackendEvent::ActionError {
+                        scope: "diagnostics".to_string(),
+                        message: format!("打开版本说明页面失败: {err}"),
+                    });
                 }
             }
             FrontendCommand::LoadDiagnostics => {
@@ -831,6 +985,69 @@ impl BridgeState {
                 // 由主事件循环线程原生窗口直接处理
             }
         }
+    }
+
+    fn spawn_update_check<F>(&self, manual: bool, emit: F)
+    where
+        F: Fn(BackendEvent) + Send + Sync + 'static,
+    {
+        let state = self.clone();
+        std::thread::spawn(move || {
+            let now_epoch = current_unix_epoch_secs();
+            match check_for_updates(APP_VERSION, None) {
+                Ok(result) => {
+                    {
+                        let mut cfg = state.config.lock().unwrap();
+                        cfg.last_update_check_epoch = Some(now_epoch);
+                        let _ = cfg.save(&state.paths);
+                    }
+                    *state.last_update_check.lock().unwrap() = Some(result.clone());
+                    emit(BackendEvent::UpdateCheckResult { result, manual });
+                }
+                Err(err) => {
+                    state
+                        .logger
+                        .error("updater", &format!("检查更新失败: {err}"));
+                    if manual {
+                        emit(BackendEvent::ActionError {
+                            scope: "diagnostics".to_string(),
+                            message: format!("检查更新失败: {err}"),
+                        });
+                    }
+                }
+            }
+        });
+    }
+}
+
+fn default_auto_update() -> bool {
+    true
+}
+
+fn current_unix_epoch_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn open_external_url(url: &str) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open").arg(url).spawn()?;
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url])
+            .spawn()?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        Command::new("xdg-open").arg(url).spawn()?;
+        Ok(())
     }
 }
 

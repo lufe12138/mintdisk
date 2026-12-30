@@ -10,6 +10,7 @@ use mintdisk_core::{AppConfig, AppPaths, OperationAuditLog, build_diagnostic_rep
 use mintdisk_monitor::sample_once_with_rates;
 use mintdisk_safety::{GuardContext, PathGuard};
 use mintdisk_uninstaller::{inspect_app_residuals, list_installed_apps};
+use mintdisk_updater::{UpdateStatus, check_for_updates};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -32,6 +33,7 @@ pub fn run_cli(args: Vec<String>, paths: &AppPaths, config: &AppConfig) -> ExitC
         Some("clean") => run_clean(iter.collect(), paths, config),
         Some("uninstall") => run_uninstall(iter.collect(), paths, config),
         Some("status") => run_status(iter.collect()),
+        Some("update") => run_update(iter.collect()),
         Some("diagnostics") => {
             let report = build_diagnostic_report(paths, config, APP_VERSION, 100);
             println!("{report}");
@@ -407,6 +409,74 @@ fn run_status(args: Vec<String>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn run_update(args: Vec<String>) -> ExitCode {
+    let mut as_json = false;
+    for flag in args {
+        match flag.as_str() {
+            "--check" => {}
+            "--json" => as_json = true,
+            other => {
+                eprintln!("未知选项: {other}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    match check_for_updates(APP_VERSION, None) {
+        Ok(res) => {
+            if as_json {
+                match serde_json::to_string_pretty(&res) {
+                    Ok(json) => println!("{json}"),
+                    Err(err) => {
+                        eprintln!("序列化 JSON 失败: {err}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            } else {
+                println!("=== MintDisk 按需更新检查（HTTPS + 系统根证书）===");
+                println!("当前版本: v{} ({})", res.current_version, res.target_key);
+                match res.status {
+                    UpdateStatus::Available => {
+                        println!(
+                            "发现新版本: v{}",
+                            res.latest_version.as_deref().unwrap_or("unknown")
+                        );
+                        if let Some(notes) = res.notes.as_deref().filter(|s| !s.trim().is_empty()) {
+                            println!("更新说明: {notes}");
+                        }
+                        if let Some(asset) = &res.asset {
+                            println!("安装包  : {}", asset.filename);
+                            println!("下载地址: {}", asset.url);
+                            println!("SHA-256 : {}", asset.sha256);
+                        }
+                        println!("提示：打开 MintDisk 桌面端「设置 → 软件更新」可一键下载并自动完成 SHA-256 强校验。");
+                    }
+                    UpdateStatus::UpToDate => {
+                        println!(
+                            "状态: 已是最新版本（远程最新 v{}）",
+                            res.latest_version.as_deref().unwrap_or(APP_VERSION)
+                        );
+                    }
+                    UpdateStatus::NoReleasePublished => {
+                        println!("状态: 仓库尚未发布正式 Release（当前为开发版本）");
+                    }
+                    UpdateStatus::UnsupportedTarget => {
+                        println!(
+                            "状态: 发现新版本 v{}，但暂未提供 {} 平台安装包",
+                            res.latest_version.as_deref().unwrap_or("unknown"),
+                            res.target_key
+                        );
+                    }
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("检查更新失败: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 pub fn resolve_input_dir(input: Option<PathBuf>) -> Result<PathBuf, String> {
     let raw = match input {
         Some(p) => p,
@@ -442,6 +512,8 @@ fn print_help() {
     println!("      只读列出已安装应用或预览指定应用的关联残留项");
     println!("  mintdisk status [--json]");
     println!("      按需采样一次本机 CPU / 内存 / 磁盘 / 网络与 Top 进程状态");
+    println!("  mintdisk update [--check] [--json]");
+    println!("      按需通过 HTTPS 检查官方 GitHub Release 最新版本与 SHA-256 校验信息");
     println!("  mintdisk guard-check <PATH>   检验路径是否会被 PathGuard 防误删闸门拦截");
     println!("  mintdisk history [N]          查看最近 N 条操作审计日志（默认 50 条）");
     println!("  mintdisk diagnostics          输出脱敏诊断排障报告");

@@ -1,0 +1,224 @@
+name: Release MintDisk (macOS + Windows)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "发版标签名（例如 v1.0.0；留空则自动读取 Cargo.toml 版本号）"
+        required: false
+        type: string
+      dry_run:
+        description: "仅打包并生成 latest.json / SHA256SUMS.txt 供检查，不创建公开 Release"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    name: Validate Version & Release Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      dry_run: ${{ steps.meta.outputs.dry_run }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version and verify Cargo.toml alignment
+        id: meta
+        run: |
+          CARGO_VER="$(awk '
+            /^\[workspace\.package\]/ { in_pkg=1; next }
+            /^\[/ { in_pkg=0 }
+            in_pkg && /^version[[:space:]]*=/ {
+              gsub(/.*=[[:space:]]*"/, "", $0)
+              gsub(/".*/, "", $0)
+              print $0
+              exit
+            }
+          ' Cargo.toml)"
+
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            INPUT_TAG="${{ inputs.tag }}"
+            DRY_RUN="${{ inputs.dry_run }}"
+            if [[ -n "$INPUT_TAG" ]]; then
+              TAG="$INPUT_TAG"
+            else
+              TAG="v${CARGO_VER}"
+            fi
+          else
+            TAG="${GITHUB_REF_NAME}"
+            DRY_RUN="false"
+          fi
+
+          VERSION="${TAG#v}"
+          VERSION="${VERSION#V}"
+
+          if [[ -z "$VERSION" ]]; then
+            echo "ERROR: empty version resolved from tag '$TAG'" >&2
+            exit 1
+          fi
+
+          if [[ "$DRY_RUN" != "true" && "$VERSION" != "$CARGO_VER" ]]; then
+            echo "ERROR: Git tag version ($VERSION) does not match Cargo.toml workspace version ($CARGO_VER)." >&2
+            echo "请先更新根 Cargo.toml 的 version = \"$VERSION\" 并提交，再打标签发布。" >&2
+            exit 1
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "dry_run=${DRY_RUN}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag=${TAG}, version=${VERSION}, dry_run=${DRY_RUN}"
+
+  build-macos:
+    name: Build macOS Installer (.dmg + .zip)
+    needs: prepare
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check frontend script syntax
+        run: node --check apps/mintdisk/ui/app.js
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+
+      - name: Run Clippy (strict)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Package macOS DMG and ZIP
+        run: ./scripts/package-macos.sh --version "${{ needs.prepare.outputs.version }}"
+
+      - name: Upload macOS release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: |
+            dist/macos/MintDisk-*.dmg
+            dist/macos/MintDisk-*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  build-windows:
+    name: Build Windows Installer (Setup .exe + Portable .zip)
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+
+      - name: Run Clippy (strict)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          $cmd = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue
+          $candidates = @(
+            if ($null -ne $cmd) { $cmd.Source },
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          if (-not $iscc) {
+            Write-Host "ISCC.exe not found, installing Inno Setup 6 via Chocolatey..."
+            choco install innosetup -y --no-progress
+          } else {
+            Write-Host "Found ISCC.exe at $iscc"
+          }
+
+      - name: Package Windows Setup EXE and Portable ZIP
+        shell: pwsh
+        run: ./scripts/package-windows.ps1 -Version "${{ needs.prepare.outputs.version }}"
+
+      - name: Upload Windows release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            dist/windows/MintDisk-*-setup.exe
+            dist/windows/MintDisk-*-portable.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-release:
+    name: Generate latest.json & Publish GitHub Release
+    needs: [prepare, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download macOS assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-macos
+          path: release-assets
+
+      - name: Download Windows assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-windows
+          path: release-assets
+
+      - name: Generate SHA256SUMS.txt and latest.json
+        run: |
+          python3 scripts/generate-release-manifest.py \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --tag "${{ needs.prepare.outputs.tag }}" \
+            --repo "${{ github.repository }}" \
+            --assets-dir release-assets
+          echo "=== SHA256SUMS.txt ==="
+          cat release-assets/SHA256SUMS.txt
+          echo "=== latest.json ==="
+          cat release-assets/latest.json
+
+      - name: Upload assembled release bundle (always)
+        uses: actions/upload-artifact@v4
+        with:
+          name: mintdisk-release-${{ needs.prepare.outputs.tag }}
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: needs.prepare.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ needs.prepare.outputs.tag }}"
+          VER="${{ needs.prepare.outputs.version }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "MintDisk v${VER}" \
+              --generate-notes
+          fi

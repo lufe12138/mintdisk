@@ -1,4 +1,4 @@
-name: CI & Windows Test Build
+name: CI & Cross-Platform Package Verification
 
 on:
   push:
@@ -12,11 +12,22 @@ permissions:
 
 jobs:
   verify-macos:
-    name: macOS Test & Clippy
+    name: macOS Test, Clippy & DMG Package
     runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Check frontend script syntax
+        run: node --check apps/mintdisk/ui/app.js
+
+      - name: Verify installer/mintdisk.iss UTF-8 BOM (ef bb bf)
+        run: |
+          BOM="$(head -c 3 installer/mintdisk.iss | xxd -p)"
+          if [[ "$BOM" != "efbbbf" ]]; then
+            echo "ERROR: installer/mintdisk.iss must start with UTF-8 BOM (efbbbf), got: $BOM" >&2
+            exit 1
+          fi
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -32,8 +43,22 @@ jobs:
       - name: Run Clippy (strict)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Build & verify macOS DMG and ZIP
+        run: ./scripts/package-macos.sh
+
+      - name: Upload macOS test package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mintdisk-macos-arm64
+          path: |
+            dist/macos/MintDisk-*.dmg
+            dist/macos/MintDisk-*.zip
+            dist/macos/MintDisk-*.sha256.txt
+          if-no-files-found: error
+          retention-days: 14
+
   verify-and-build-windows:
-    name: Windows Test, Clippy & Artifact
+    name: Windows Test, Clippy & Inno Setup Installer
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -56,10 +81,42 @@ jobs:
       - name: Build Windows release binary
         run: cargo build --release --locked -p mintdisk
 
-      - name: Upload Windows test binary artifact
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          $cmd = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue
+          $candidates = @(
+            if ($null -ne $cmd) { $cmd.Source },
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          if (-not $iscc) {
+            Write-Host "ISCC.exe not found, installing Inno Setup 6 via Chocolatey..."
+            choco install innosetup -y --no-progress
+          } else {
+            Write-Host "Found ISCC.exe at $iscc"
+          }
+
+      - name: Build Windows Setup EXE & Portable ZIP
+        shell: pwsh
+        run: ./scripts/package-windows.ps1 -SkipBuild
+
+      - name: Upload Windows standalone test binary
         uses: actions/upload-artifact@v4
         with:
           name: mintdisk-windows-x86_64
           path: target/release/mintdisk.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Windows installer & portable package
+        uses: actions/upload-artifact@v4
+        with:
+          name: mintdisk-windows-installer
+          path: |
+            dist/windows/MintDisk-*-setup.exe
+            dist/windows/MintDisk-*-portable.zip
+            dist/windows/MintDisk-*.sha256.txt
           if-no-files-found: error
           retention-days: 14

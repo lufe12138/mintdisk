@@ -14,6 +14,7 @@ mintdisk-core = { path = "../../crates/mintdisk-core" }
 mintdisk-monitor = { path = "../../crates/mintdisk-monitor" }
 mintdisk-safety = { path = "../../crates/mintdisk-safety" }
 mintdisk-uninstaller = { path = "../../crates/mintdisk-uninstaller" }
+mintdisk-updater = { path = "../../crates/mintdisk-updater" }
 png.workspace = true
 rfd.workspace = true
 serde.workspace = true

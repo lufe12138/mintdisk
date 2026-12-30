@@ -20,7 +20,15 @@
       theme: "dark",
       active_project_days: 7,
       old_installer_days: 30,
+      check_updates_on_launch: true,
       whitelist: { entries: [] },
+    },
+    update: {
+      checking: false,
+      downloading: false,
+      result: null,
+      progress: null,
+      downloaded: null,
     },
     // 智能清理 & 项目清理的轻量选项（独立于渲染，避免重绘丢失）
     cleanOpts: {
@@ -2020,6 +2028,103 @@
     if (fdaCard) {
       fdaCard.classList.toggle("hidden", state.os !== "macos");
     }
+    renderUpdateCard();
+  }
+
+  function renderUpdateCard() {
+    const badgeEl = document.getElementById("update-version-badge");
+    const titleEl = document.getElementById("update-status-title");
+    const descEl = document.getElementById("update-status-desc");
+    const actionsEl = document.getElementById("update-actions-slot");
+    const progWrap = document.getElementById("update-progress-wrap");
+    const progText = document.getElementById("update-progress-text");
+    const progFill = document.getElementById("update-progress-fill");
+    const notesBox = document.getElementById("update-notes-box");
+    const navDot = document.getElementById("nav-update-dot");
+    if (!titleEl || !descEl || !actionsEl) return;
+
+    if (badgeEl) badgeEl.textContent = `v${state.version}`;
+    const u = state.update;
+    const hasAvailable = Boolean(u.result && u.result.status === "available");
+    if (navDot) navDot.classList.toggle("hidden", !hasAvailable);
+
+    if (u.downloading) {
+      titleEl.textContent = `正在下载新版本 v${(u.result && u.result.latest_version) || ""}…`;
+      descEl.textContent = "流式下载并同步计算 SHA-256 摘要，校验通过后才允许打开安装。";
+      actionsEl.innerHTML = '<button class="btn btn-xs btn-subtle" type="button" disabled>下载校验中…</button>';
+      if (progWrap) {
+        progWrap.classList.remove("hidden");
+        const got = u.progress ? Number(u.progress.downloaded_bytes) || 0 : 0;
+        const total = u.progress && u.progress.total_bytes ? Number(u.progress.total_bytes) : 0;
+        const pct = total > 0 ? Math.min(100, Math.round((got / total) * 100)) : 28;
+        if (progText) {
+          progText.textContent = total > 0
+            ? `已下载 ${formatBytes(got)} / ${formatBytes(total)} (${pct}%)`
+            : `已下载 ${formatBytes(got)}…`;
+        }
+        if (progFill) progFill.style.width = `${pct}%`;
+      }
+    } else if (u.downloaded) {
+      const shaShort = String(u.downloaded.sha256 || "").slice(0, 12);
+      titleEl.textContent = `新版本安装包已就绪（SHA-256 校验通过）`;
+      descEl.textContent = `文件 ${baseName(u.downloaded.path)} · ${formatBytes(u.downloaded.size_bytes)} · 校验摘要 ${shaShort}…`;
+      actionsEl.innerHTML = `
+        <button class="btn btn-xs btn-subtle" type="button" data-check-updates="1">重新检查</button>
+        <button class="btn btn-pill-primary btn-xs-pill" type="button" data-install-update="1">打开安装包升级</button>`;
+      if (progWrap) progWrap.classList.add("hidden");
+    } else if (u.checking) {
+      titleEl.textContent = "正在通过 HTTPS 检查官方最新版本…";
+      descEl.textContent = "直连 GitHub Releases 官方清单，使用系统根证书与系统代理。";
+      actionsEl.innerHTML = '<button class="btn btn-xs btn-subtle" type="button" disabled>检查中…</button>';
+      if (progWrap) progWrap.classList.add("hidden");
+    } else if (u.result) {
+      if (progWrap) progWrap.classList.add("hidden");
+      const r = u.result;
+      if (r.status === "available") {
+        const assetSize = r.asset && r.asset.size_bytes ? ` · ${formatBytes(r.asset.size_bytes)}` : "";
+        titleEl.textContent = `发现新版本 v${r.latest_version}`;
+        descEl.textContent = `当前 v${r.current_version} → 可升级至 v${r.latest_version}${assetSize}（下载后强制校验 SHA-256）`;
+        const notesBtn = r.release_url
+          ? `<button class="btn btn-xs btn-subtle" type="button" data-open-release-url="${escapeHtml(r.release_url)}">发版说明</button>`
+          : "";
+        actionsEl.innerHTML = `
+          ${notesBtn}
+          <button class="btn btn-pill-primary btn-xs-pill" type="button" data-download-update="1">下载并校验</button>`;
+      } else if (r.status === "up_to_date") {
+        titleEl.textContent = `当前已是最新版本（v${r.current_version}）`;
+        descEl.textContent = r.latest_version
+          ? `已核对官方最新发版 v${r.latest_version}，无需更新。`
+          : "当前运行的就是最新版本。";
+        actionsEl.innerHTML = '<button class="btn btn-xs btn-subtle" type="button" data-check-updates="1">检查更新</button>';
+      } else if (r.status === "no_release_published") {
+        titleEl.textContent = `当前为最新版本（v${r.current_version}）`;
+        descEl.textContent = "GitHub 仓库尚未发布正式 Release 版本包，发布后点击即可一键校验升级。";
+        actionsEl.innerHTML = '<button class="btn btn-xs btn-subtle" type="button" data-check-updates="1">检查更新</button>';
+      } else {
+        titleEl.textContent = `发现新版本 v${r.latest_version || ""}`;
+        descEl.textContent = `当前平台（${r.target_key}）安装包尚未上传，可前往发布页查看。`;
+        const releaseBtn = r.release_url
+          ? `<button class="btn btn-xs btn-subtle" type="button" data-open-release-url="${escapeHtml(r.release_url)}">前往发布页</button>`
+          : "";
+        actionsEl.innerHTML = `${releaseBtn}<button class="btn btn-xs btn-subtle" type="button" data-check-updates="1">重新检查</button>`;
+      }
+    } else {
+      if (progWrap) progWrap.classList.add("hidden");
+      titleEl.textContent = "等待检查更新";
+      descEl.textContent = "点击右侧「检查更新」主动核对官方 GitHub Releases 最新版本。";
+      actionsEl.innerHTML = '<button class="btn btn-xs btn-subtle" type="button" data-check-updates="1">检查更新</button>';
+    }
+
+    if (notesBox) {
+      const notesText = u.result && u.result.status === "available" && u.result.notes ? u.result.notes.trim() : "";
+      if (notesText) {
+        notesBox.textContent = notesText;
+        notesBox.classList.remove("hidden");
+      } else {
+        notesBox.textContent = "";
+        notesBox.classList.add("hidden");
+      }
+    }
   }
 
   // =========================================================================
@@ -2348,6 +2453,10 @@
           document.getElementById("setting-installer-days").value = String(
             state.config.old_installer_days ?? 30,
           );
+          const autoUpdateEl = document.getElementById("setting-auto-update");
+          if (autoUpdateEl) {
+            autoUpdateEl.checked = state.config.check_updates_on_launch !== false;
+          }
           state.initialized = true;
         }
 
@@ -2483,6 +2592,36 @@
         renderBanners("diagnostics");
         break;
       }
+      case "update_check_result": {
+        state.update.checking = false;
+        state.update.result = evt.result;
+        if (evt.manual && evt.result && evt.result.status === "up_to_date") {
+          state.notices.diagnostics = {
+            tone: "info",
+            text: `已是最新版本（v${evt.result.current_version}）。`,
+          };
+          renderBanners("diagnostics");
+        }
+        renderUpdateCard();
+        break;
+      }
+      case "update_download_progress": {
+        state.update.downloading = true;
+        state.update.progress = evt.progress;
+        renderUpdateCard();
+        break;
+      }
+      case "update_downloaded": {
+        state.update.downloading = false;
+        state.update.downloaded = evt.installer;
+        state.notices.diagnostics = {
+          tone: "info",
+          text: `安装包已通过 SHA-256 强校验，点击「打开安装包升级」即可完成安装。`,
+        };
+        renderBanners("diagnostics");
+        renderUpdateCard();
+        break;
+      }
       case "action_notice": {
         if (evt.scope && Object.prototype.hasOwnProperty.call(state.notices, evt.scope)) {
           state.notices[evt.scope] = { tone: "info", text: evt.message };
@@ -2498,6 +2637,11 @@
           if (evt.scope === "analyze" && !state.analyzeView) renderAnalyzeHero();
           if (evt.scope === "clean" && !state.cleanReport) renderCleanHero();
           if (evt.scope === "purge" && !state.purgeReport) renderPurgeHero();
+        }
+        if (evt.scope === "diagnostics") {
+          state.update.checking = false;
+          state.update.downloading = false;
+          renderUpdateCard();
         }
         const targetScope = Object.prototype.hasOwnProperty.call(state.errors, evt.scope)
           ? evt.scope
@@ -2600,6 +2744,7 @@
         theme: next,
         active_project_days: Number(state.config.active_project_days) || 7,
         old_installer_days: Number(state.config.old_installer_days) || 30,
+        check_updates_on_launch: state.config.check_updates_on_launch !== false,
       });
     });
 
@@ -2666,6 +2811,8 @@
         0,
         parseInt(document.getElementById("setting-installer-days").value, 10) || 0,
       );
+      const autoUpdateEl = document.getElementById("setting-auto-update");
+      const checkUpdatesOnLaunch = autoUpdateEl ? Boolean(autoUpdateEl.checked) : true;
       state.purgeOpts.activeDays = activeDays;
       state.cleanOpts.installerDays = instDays;
       applyTheme(theme);
@@ -2674,6 +2821,7 @@
         theme,
         active_project_days: activeDays,
         old_installer_days: instDays,
+        check_updates_on_launch: checkUpdatesOnLaunch,
       });
     });
 
@@ -2825,6 +2973,33 @@
         }
         if (btn.dataset.removeWhitelist) {
           postCommand({ type: "remove_whitelist", path: btn.dataset.removeWhitelist });
+          return;
+        }
+        if (btn.dataset.checkUpdates || btn.id === "btn-check-updates") {
+          state.errors.diagnostics = null;
+          state.notices.diagnostics = null;
+          state.update.checking = true;
+          state.update.downloaded = null;
+          renderBanners("diagnostics");
+          renderUpdateCard();
+          postCommand({ type: "check_updates", manual: true });
+          return;
+        }
+        if (btn.dataset.downloadUpdate) {
+          state.errors.diagnostics = null;
+          state.update.downloading = true;
+          state.update.progress = null;
+          renderBanners("diagnostics");
+          renderUpdateCard();
+          postCommand({ type: "download_update" });
+          return;
+        }
+        if (btn.dataset.installUpdate) {
+          postCommand({ type: "install_update" });
+          return;
+        }
+        if (btn.dataset.openReleaseUrl) {
+          postCommand({ type: "open_release_url", url: btn.dataset.openReleaseUrl });
           return;
         }
         if (btn.dataset.openFda) {
