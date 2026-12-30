@@ -486,6 +486,12 @@ body {
   gap: 18px;
 }
 
+/* 严禁垂直滚动容器内的直接子块因 overflow:hidden 被 Flexbox 压缩裁切 */
+.panel-scroll > *,
+.hero-stage > * {
+  flex-shrink: 0;
+}
+
 /* ==========================================================================
    按钮与控件语法
    ========================================================================== */
@@ -733,7 +739,7 @@ body {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: safe center;
   padding: 20px 32px 44px;
   gap: 20px;
   text-align: center;
@@ -1322,6 +1328,7 @@ body {
   padding: 7px 8px;
   border-radius: 9px;
   cursor: pointer;
+  flex-shrink: 0;
   transition: background 120ms ease;
 }
 
@@ -1647,6 +1654,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .group-head {
@@ -1704,6 +1712,7 @@ body {
   background: var(--surface-card);
   border: 1px solid var(--border-hairline);
   overflow: hidden;
+  flex-shrink: 0;
 }
 
 .check-row {
@@ -1989,6 +1998,7 @@ body {
   background: var(--surface-card);
   border: 1px solid var(--border-hairline);
   overflow: hidden;
+  flex-shrink: 0;
 }
 
 .residual-row {
