@@ -183,14 +183,10 @@
   const ICON_REFRESH =
     '<svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M14.5 9a5.5 5.5 0 1 1-1.4-3.7" stroke-linecap="round" /><path d="M14.5 3.5v2.7h-2.7" stroke-linecap="round" stroke-linejoin="round" /></svg>';
 
-  // 与顶栏同源的无底框禅意水豚矢量徽标（完全融于深浅双主题背景，零方框接缝）
+  // 与桌面图标 100% 同源的高精度水豚剪影（自适应深浅色、零毛边无方底框）
   const HERO_CAPY_SVG = `
-    <svg class="brand-capy-svg" viewBox="0 0 32 32" aria-hidden="true">
-      <path class="capy-leaf" d="M16.5 7.4c1.3-2.5 4.6-3.9 7.8-4-.5 3-2.7 5-5.8 5-.9 0-1.6-.2-2.2-.5l-1.3.4-.4-.8 1.4-.5z" />
-      <path class="capy-body" d="M15.4 9.2c-1.5-.8-3.1.2-3 1.8 0 .6.3 1.1.7 1.5-1.1 1.5-2.3 2.9-3.9 3.8-3.5 1.9-5.3 5-5.3 8.4 0 2.5 1.6 4.2 4.4 4.3h14.4c1 0 1.4-.6 1.1-1.4-.4-.9-1.1-1.3-1.8-1.5v-4.2c1.2-1 2.1-2.5 2.5-4.3 1.4 0 2.6-.3 3.4-1.1 1.1-1 1.4-2.5 1.4-4.2 0-1.9-.9-3.1-3-3.6-2-.5-5-.7-7.7-.7-1.2 0-2.3.3-3.2 1.2z" />
-      <path class="capy-cut" d="M20.2 13.3c.7.9 2.2.9 2.9 0" fill="none" stroke-width="1.45" stroke-linecap="round" />
-      <path class="capy-cut" d="M10.4 20.6c2.1.6 3.5 2.5 3.3 4.8-.2 1.3-.8 2.4-1.7 3.1M17.2 22.8c.3 2 .9 3.8 1.9 5.5M20.4 22.4v5.7" fill="none" stroke-width="1.35" stroke-linecap="round" />
-    </svg>`;
+    <img class="capy-mark capy-mark-dark" src="./capybara-dark.png" width="84" height="84" alt="" />
+    <img class="capy-mark capy-mark-light" src="./capybara-light.png" width="84" height="84" alt="" />`;
 
   // =========================================================================
   // 主题与顶部滑动胶囊指示器
@@ -1762,7 +1758,7 @@
               <span>已用 ${formatBytes(v.used_bytes)} / ${formatBytes(v.total_bytes)} (${pct}%)</span>
             </div>
             <div class="meter-bar-lg" style="height:6px;">
-              <div class="meter-bar-lg-fill ${warn ? "warn" : ""}" style="width:${pct}%"></div>
+              <div class="meter-bar-lg-fill ${warn ? "warn" : "amber"}" style="width:${pct}%"></div>
             </div>
           </div>`;
       })
@@ -1869,7 +1865,7 @@
             </div>
             <div class="bento-visual-slot">
               <div class="meter-bar-lg">
-                <div class="meter-bar-lg-fill ${memWarn ? "warn" : ""}" style="width:${memPct.toFixed(1)}%"></div>
+                <div class="meter-bar-lg-fill ${memWarn ? "warn" : "amber"}" style="width:${memPct.toFixed(1)}%"></div>
               </div>
             </div>
             <span class="bento-sub num">已用 ${formatBytes(snap.memory_used_bytes)}${escapeHtml(swapNote)}</span>

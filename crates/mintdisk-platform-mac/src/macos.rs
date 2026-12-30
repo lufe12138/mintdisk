@@ -3,12 +3,12 @@ use mintdisk_core::{
     RawMemorySample, RawNetSample, RawProcessSample, RawSystemSample, SystemHardwareInfo,
     TrashError,
 };
-use objc2::AnyThread;
+use objc2::{AnyThread, MainThreadMarker};
 use objc2::rc::autoreleasepool;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
-    NSBitmapImageFileType, NSBitmapImageRep, NSCalibratedRGBColorSpace, NSCompositingOperation,
-    NSGraphicsContext, NSWorkspace,
+    NSApplication, NSBitmapImageFileType, NSBitmapImageRep, NSCalibratedRGBColorSpace,
+    NSCompositingOperation, NSGraphicsContext, NSImage, NSWorkspace,
 };
 use objc2_foundation::{
     NSData, NSDictionary, NSFileManager, NSPoint, NSPropertyListMutabilityOptions,
@@ -863,6 +863,24 @@ pub fn extract_icon_png(path_str: &str, size_px: u32) -> Option<Vec<u8>> {
             None
         }
     })
+}
+
+/// 在 macOS 主线程为运行中的应用设置 Dock 程序坞图标（使命令行直跑与 `.app` 打包呈现完全一致的水豚图标）。
+pub fn set_macos_dock_icon(png_bytes: &[u8]) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    autoreleasepool(|_| {
+        let data = NSData::with_bytes(png_bytes);
+        let Some(img) = NSImage::initWithData(NSImage::alloc(), &data) else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        // SAFETY: 在主线程传入有效 NSImage 设置本应用 Dock 图标。
+        unsafe {
+            app.setApplicationIconImage(Some(&img));
+        }
+    });
 }
 
 #[cfg(test)]

@@ -7,157 +7,206 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  /* 深矿岩静谧底色与极克制氛围光（灵感对齐旗舰桌面仪器感，完全原创水豚薄荷矿岩色系） */
-  --bg-base: #10141a;
-  --bg-ambient: radial-gradient(68% 52% at 50% -14%, rgba(94, 234, 212, 0.08) 0%, rgba(56, 189, 248, 0.035) 42%, transparent 78%);
+  /* 对齐 Mole 旗舰暗色氛围美学：有呼吸感的暖烟熏古铜/胡桃木/深海板岩半透玻璃，彻底告别生硬死黑 */
+  --bg-base: #261a12;
+  --bg-ambient: radial-gradient(88% 64% at 50% -10%, #4b311d 0%, #332216 42%, #23170f 78%, #1c130d 100%);
 
-  --surface-nav: rgba(255, 255, 255, 0.055);
-  --surface-nav-border: rgba(255, 255, 255, 0.08);
-  --surface-nav-shadow: 0 8px 28px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  --surface-pill-active: #f4f6f8;
-  --surface-pill-active-ink: #10141a;
+  --surface-nav: rgba(255, 248, 236, 0.085);
+  --surface-nav-border: rgba(255, 246, 230, 0.125);
+  --surface-nav-shadow: 0 10px 30px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 252, 245, 0.09);
+  --surface-pill-active: #faf7f2;
+  --surface-pill-active-ink: #221811;
 
-  --surface-card: rgba(255, 255, 255, 0.032);
-  --surface-card-strong: rgba(255, 255, 255, 0.052);
-  --surface-card-hover: rgba(255, 255, 255, 0.062);
-  --surface-inset: rgba(0, 0, 0, 0.24);
-  --surface-footer: rgba(18, 22, 29, 0.88);
-  --surface-modal: #161b22;
+  --surface-card: rgba(255, 248, 236, 0.048);
+  --surface-card-strong: rgba(255, 248, 236, 0.078);
+  --surface-card-hover: rgba(255, 248, 236, 0.092);
+  --surface-card-sheen: inset 0 1px 0 rgba(255, 252, 244, 0.06);
+  --surface-inset: rgba(0, 0, 0, 0.2);
+  --surface-footer: rgba(29, 23, 18, 0.86);
+  --surface-modal: #241e18;
 
-  --border-hairline: rgba(255, 255, 255, 0.065);
-  --border-subtle: rgba(255, 255, 255, 0.105);
-  --border-strong: rgba(255, 255, 255, 0.18);
+  --border-hairline: rgba(255, 246, 230, 0.085);
+  --border-subtle: rgba(255, 246, 230, 0.135);
+  --border-strong: rgba(255, 246, 230, 0.24);
 
-  --text-primary: #f2f5f8;
-  --text-secondary: #a8b4c2;
-  --text-muted: #8c98a8;
+  --text-primary: #f6f2eb;
+  --text-secondary: #c8beae;
+  --text-muted: #9e9382;
 
-  /* 品牌唯一主强调色：源自水豚头顶的清透冰川薄荷叶 */
-  --accent: #5eead4;
-  --accent-strong: #14b8a6;
-  --accent-ink: #86f3e0;
-  --accent-soft: rgba(94, 234, 212, 0.12);
-  --accent-glow: rgba(94, 234, 212, 0.18);
+  /* 清透冰薄荷主强调 + 暖流金仪表辅色（与水豚薄荷叶 + 暖烟熏背景自然呼应） */
+  --accent: #63d8b0;
+  --accent-strong: #2eb88c;
+  --accent-ink: #8ce9c8;
+  --accent-soft: rgba(99, 216, 176, 0.14);
+  --accent-glow: rgba(99, 216, 176, 0.22);
+  --amber-bar-start: #b58d46;
+  --amber-bar-end: #e2be76;
 
   /* 高对比实心胶囊主按钮 */
-  --cta-bg: #f4f6f8;
+  --cta-bg: #faf7f2;
   --cta-hover: #ffffff;
-  --cta-ink: #10141a;
-  --cta-shadow: 0 8px 24px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.65);
+  --cta-ink: #1f1711;
+  --cta-shadow: 0 10px 28px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.72);
 
-  --warn: #e9b949;
-  --warn-soft: rgba(233, 185, 73, 0.13);
-  --danger: #f87171;
-  --danger-bg: #dc2626;
-  --danger-bg-hover: #b91c1c;
-  --danger-soft: rgba(248, 113, 113, 0.13);
-  --ok: #5eead4;
+  --warn: #e8b85a;
+  --warn-soft: rgba(232, 184, 90, 0.15);
+  --danger: #f58078;
+  --danger-bg: #d94136;
+  --danger-bg-hover: #b83228;
+  --danger-soft: rgba(245, 128, 120, 0.15);
+  --ok: #63d8b0;
 
-  /* 品牌矢量水豚剪影自适应配色 */
-  --capy-ink: #f2f4f0;
-  --capy-cut: #12161d;
-  --capy-leaf: #5eead4;
+  /* 对齐 Mole Analyze 的丝绒暖陶土 / 赭石 / 灰藕哑光矩形树图色板（确保小字对比度 >= 4.8:1，暖润丝绒质感） */
+  --tile-0: #6d5649;
+  --tile-1: #7d4a33;
+  --tile-2: #695c61;
+  --tile-3: #755b38;
+  --tile-4: #6e523a;
+  --tile-5: #6a6066;
+  --tile-6: #604f42;
+  --tile-7: #5e554d;
+  --tile-other: #52483f;
+  --swatch-0: #bfa08e;
+  --swatch-1: #d28d6c;
+  --swatch-2: #b5a3a9;
+  --swatch-3: #cca876;
+  --swatch-4: #c49c79;
+  --swatch-5: #b8aab2;
+  --swatch-6: #ad9582;
+  --swatch-7: #aba096;
+  --swatch-other: #9e9382;
+  --tile-ink: #fdfbf7;
+  --tile-sub: rgba(253, 251, 247, 0.9);
+  --tile-border: rgba(255, 245, 232, 0.09);
+  --tile-hover-ring: rgba(255, 247, 234, 0.5);
 
-  /* 丝绒哑光矿物矩形树图色板（克制低饱和、无塑料反光、白字 >= 4.5:1 对比） */
-  --tile-0: #4c5b6e;
-  --tile-1: #3b5e63;
-  --tile-2: #665853;
-  --tile-3: #575469;
-  --tile-4: #445a52;
-  --tile-5: #6b5349;
-  --tile-6: #465466;
-  --tile-7: #535c63;
-  --tile-other: #343b45;
-  --swatch-0: #7f95b0;
-  --swatch-1: #5fa0a8;
-  --swatch-2: #a89288;
-  --swatch-3: #908bad;
-  --swatch-4: #6fa390;
-  --swatch-5: #b0897a;
-  --swatch-6: #7a90ab;
-  --swatch-7: #8a97a1;
-  --swatch-other: #768393;
-  --tile-ink: #f4f6f8;
-  --tile-sub: rgba(244, 246, 248, 0.78);
-  --tile-border: rgba(255, 255, 255, 0.065);
-  --tile-hover-ring: rgba(255, 255, 255, 0.42);
-
-  --shadow-modal: 0 28px 80px rgba(0, 0, 0, 0.72);
+  --shadow-modal: 0 30px 84px rgba(0, 0, 0, 0.65);
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 16px;
 }
 
-/* 按功能模块的极克制氛围色温微调（不同工具各具宁静气质，同属一套矿岩家族） */
+/* 按模块精细对齐 Mole 氛围色温（每个标签页自带独特光学空气感，绝非死黑一块） */
 [data-theme="dark"][data-tab="analyze"] {
-  --bg-base: #12151b;
-  --bg-ambient: radial-gradient(72% 54% at 50% -14%, rgba(148, 163, 184, 0.09) 0%, rgba(94, 234, 212, 0.03) 44%, transparent 78%);
+  --bg-base: #281b12;
+  --bg-ambient: radial-gradient(92% 66% at 48% -12%, #52351f 0%, #372416 40%, #261910 76%, #1f140d 100%);
+  --surface-footer: rgba(34, 23, 15, 0.88);
+  --surface-modal: #2a1e16;
 }
 
 [data-theme="dark"][data-tab="clean"] {
-  --bg-base: #0f1419;
-  --bg-ambient: radial-gradient(70% 56% at 50% -12%, rgba(94, 234, 212, 0.11) 0%, rgba(45, 212, 191, 0.03) 46%, transparent 78%);
+  --bg-base: #1b262d;
+  --bg-ambient: radial-gradient(88% 64% at 50% -10%, #2f4550 0%, #23333c 40%, #1a252c 76%, #151e24 100%);
+  --surface-card: rgba(240, 250, 255, 0.048);
+  --surface-card-strong: rgba(240, 250, 255, 0.078);
+  --surface-card-hover: rgba(240, 250, 255, 0.095);
+  --surface-nav: rgba(240, 250, 255, 0.085);
+  --surface-nav-border: rgba(220, 242, 252, 0.12);
+  --border-hairline: rgba(220, 242, 252, 0.085);
+  --border-subtle: rgba(220, 242, 252, 0.135);
+  --text-primary: #f2f7fa;
+  --text-secondary: #b4c4cf;
+  --text-muted: #8ca0ae;
+  --surface-footer: rgba(22, 32, 38, 0.88);
+  --surface-modal: #1c2830;
 }
 
 [data-theme="dark"][data-tab="purge"] {
-  --bg-base: #10141c;
-  --bg-ambient: radial-gradient(70% 54% at 50% -12%, rgba(125, 211, 252, 0.09) 0%, rgba(94, 234, 212, 0.04) 44%, transparent 78%);
+  --bg-base: #1c222c;
+  --bg-ambient: radial-gradient(88% 64% at 50% -10%, #323c4e 0%, #242c39 42%, #1b212b 78%, #161b23 100%);
+  --surface-card: rgba(242, 246, 255, 0.048);
+  --surface-card-strong: rgba(242, 246, 255, 0.078);
+  --surface-card-hover: rgba(242, 246, 255, 0.095);
+  --border-hairline: rgba(226, 236, 252, 0.085);
+  --border-subtle: rgba(226, 236, 252, 0.135);
+  --text-primary: #f3f6fb;
+  --text-secondary: #b6c2d2;
+  --text-muted: #8d9cb0;
+  --surface-footer: rgba(24, 29, 38, 0.88);
+  --surface-modal: #1e2430;
 }
 
 [data-theme="dark"][data-tab="uninstall"] {
-  --bg-base: #101518;
-  --bg-ambient: radial-gradient(72% 54% at 50% -14%, rgba(94, 234, 212, 0.085) 0%, rgba(148, 163, 184, 0.04) 46%, transparent 78%);
+  --bg-base: #241f1a;
+  --bg-ambient: radial-gradient(88% 62% at 50% -10%, #41362a 0%, #2f2820 42%, #221d18 78%, #1b1713 100%);
+  --surface-footer: rgba(31, 27, 22, 0.88);
+  --surface-modal: #27221c;
 }
 
 [data-theme="dark"][data-tab="status"] {
-  --bg-base: #141311;
-  --bg-ambient: radial-gradient(76% 52% at 50% -12%, rgba(217, 179, 108, 0.085) 0%, rgba(94, 234, 212, 0.04) 46%, transparent 78%);
+  --bg-base: #2e2618;
+  --bg-ambient: radial-gradient(92% 64% at 50% -12%, #574824 0%, #40361e 38%, #2e271a 74%, #252017 100%);
+  --surface-card: rgba(255, 249, 228, 0.056);
+  --surface-card-strong: rgba(255, 249, 228, 0.086);
+  --surface-card-hover: rgba(255, 249, 228, 0.1);
+  --surface-nav: rgba(255, 249, 228, 0.095);
+  --surface-nav-border: rgba(255, 247, 220, 0.14);
+  --border-hairline: rgba(255, 247, 220, 0.072);
+  --border-subtle: rgba(255, 247, 220, 0.13);
+  --text-primary: #f7f3ea;
+  --text-secondary: #cbc1ad;
+  --text-muted: #a49a84;
+  --surface-footer: rgba(38, 33, 22, 0.88);
+  --surface-modal: #2e271a;
 }
 
 [data-theme="dark"][data-tab="whitelist"],
 [data-theme="dark"][data-tab="diagnostics"] {
-  --bg-base: #111419;
-  --bg-ambient: radial-gradient(66% 48% at 50% -14%, rgba(148, 163, 184, 0.075) 0%, transparent 72%);
+  --bg-base: #212428;
+  --bg-ambient: radial-gradient(84% 58% at 50% -10%, #343941 0%, #262a31 44%, #1e2127 80%, #191c21 100%);
+  --surface-card: rgba(255, 255, 255, 0.045);
+  --surface-card-strong: rgba(255, 255, 255, 0.074);
+  --surface-card-hover: rgba(255, 255, 255, 0.09);
+  --border-hairline: rgba(255, 255, 255, 0.085);
+  --border-subtle: rgba(255, 255, 255, 0.13);
+  --text-primary: #f3f5f8;
+  --text-secondary: #b5bec9;
+  --text-muted: #8d97a4;
+  --surface-footer: rgba(28, 31, 36, 0.88);
+  --surface-modal: #22262b;
 }
 
-/* 浅色模式：晴雪宣纸（Zen Paper） */
+/* 浅色模式：暖雾宣纸（Zen Warm Paper） */
 [data-theme="light"] {
   color-scheme: light;
 
-  --bg-base: #f2f4f7;
-  --bg-ambient: radial-gradient(74% 52% at 50% -12%, rgba(45, 212, 191, 0.11) 0%, rgba(203, 213, 225, 0.12) 42%, transparent 78%);
+  --bg-base: #f4f2ee;
+  --bg-ambient: radial-gradient(76% 54% at 50% -12%, rgba(210, 180, 130, 0.14) 0%, rgba(99, 216, 176, 0.08) 44%, transparent 78%);
 
-  --surface-nav: rgba(255, 255, 255, 0.88);
-  --surface-nav-border: rgba(15, 23, 42, 0.09);
-  --surface-nav-shadow: 0 4px 18px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.94);
-  --surface-pill-active: #14181f;
-  --surface-pill-active-ink: #ffffff;
+  --surface-nav: rgba(255, 254, 251, 0.88);
+  --surface-nav-border: rgba(34, 24, 17, 0.09);
+  --surface-nav-shadow: 0 4px 18px rgba(34, 24, 17, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.94);
+  --surface-pill-active: #221b15;
+  --surface-pill-active-ink: #faf8f5;
 
-  --surface-card: rgba(255, 255, 255, 0.84);
+  --surface-card: rgba(255, 254, 252, 0.84);
   --surface-card-strong: rgba(255, 255, 255, 0.96);
-  --surface-card-hover: rgba(226, 232, 240, 0.52);
-  --surface-inset: rgba(15, 23, 42, 0.038);
-  --surface-footer: rgba(250, 251, 253, 0.92);
+  --surface-card-hover: rgba(235, 229, 220, 0.52);
+  --surface-card-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --surface-inset: rgba(34, 24, 17, 0.038);
+  --surface-footer: rgba(251, 250, 247, 0.92);
   --surface-modal: #ffffff;
 
-  --border-hairline: rgba(15, 23, 42, 0.075);
-  --border-subtle: rgba(15, 23, 42, 0.115);
-  --border-strong: rgba(15, 23, 42, 0.2);
+  --border-hairline: rgba(34, 24, 17, 0.075);
+  --border-subtle: rgba(34, 24, 17, 0.12);
+  --border-strong: rgba(34, 24, 17, 0.22);
 
-  --text-primary: #14181f;
-  --text-secondary: #4b5563;
-  --text-muted: #6b7280;
+  --text-primary: #1e1813;
+  --text-secondary: #534a41;
+  --text-muted: #766c61;
 
   --accent: #0d9488;
   --accent-strong: #0f766e;
   --accent-ink: #0f766e;
   --accent-soft: rgba(13, 148, 136, 0.1);
   --accent-glow: rgba(20, 184, 166, 0.16);
+  --amber-bar-start: #a67c37;
+  --amber-bar-end: #c99b4a;
 
-  --cta-bg: #14181f;
-  --cta-hover: #252b36;
+  --cta-bg: #221b15;
+  --cta-hover: #332920;
   --cta-ink: #ffffff;
-  --cta-shadow: 0 8px 20px rgba(15, 23, 42, 0.16);
+  --cta-shadow: 0 8px 20px rgba(34, 24, 17, 0.18);
 
   --warn: #b45309;
   --warn-soft: rgba(217, 119, 6, 0.11);
@@ -167,35 +216,31 @@
   --danger-soft: rgba(220, 38, 38, 0.085);
   --ok: #0d9488;
 
-  --capy-ink: #181c24;
-  --capy-cut: #f2f4f7;
-  --capy-leaf: #10b981;
+  /* 浅色暖陶宣纸树图色板（与暗色同源暖矿物家族，深墨字 >= 7:1 对比） */
+  --tile-0: #e2d8d0;
+  --tile-1: #e9d4c9;
+  --tile-2: #ded9dc;
+  --tile-3: #e7decb;
+  --tile-4: #e4d8cc;
+  --tile-5: #dfdbdf;
+  --tile-6: #ddd6cf;
+  --tile-7: #dcd8d4;
+  --tile-other: #e3dfd9;
+  --swatch-0: #7d6253;
+  --swatch-1: #965b3f;
+  --swatch-2: #75676c;
+  --swatch-3: #8a6c44;
+  --swatch-4: #7f6045;
+  --swatch-5: #776d73;
+  --swatch-6: #6d5b4c;
+  --swatch-7: #6d645b;
+  --swatch-other: #766c61;
+  --tile-ink: #1e1813;
+  --tile-sub: rgba(30, 24, 19, 0.72);
+  --tile-border: rgba(34, 24, 17, 0.08);
+  --tile-hover-ring: rgba(13, 148, 136, 0.58);
 
-  /* 浅色哑光宣纸矿物树图色板（深墨字 >= 7:1 对比） */
-  --tile-0: #d5dfe9;
-  --tile-1: #cce3e1;
-  --tile-2: #e3dad5;
-  --tile-3: #dad8e6;
-  --tile-4: #d1e2da;
-  --tile-5: #e6d7d0;
-  --tile-6: #d4dce6;
-  --tile-7: #dce1e5;
-  --tile-other: #e4e7ec;
-  --swatch-0: #556b82;
-  --swatch-1: #2a7874;
-  --swatch-2: #8a6c5e;
-  --swatch-3: #686284;
-  --swatch-4: #447362;
-  --swatch-5: #8f6354;
-  --swatch-6: #526a85;
-  --swatch-7: #63707a;
-  --swatch-other: #6b7280;
-  --tile-ink: #14181f;
-  --tile-sub: rgba(20, 24, 31, 0.72);
-  --tile-border: rgba(15, 23, 42, 0.08);
-  --tile-hover-ring: rgba(13, 148, 136, 0.6);
-
-  --shadow-modal: 0 24px 64px rgba(15, 23, 42, 0.18);
+  --shadow-modal: 0 24px 64px rgba(34, 24, 17, 0.18);
 }
 
 *,
@@ -341,23 +386,17 @@ body {
   z-index: 1;
 }
 
-.brand-capy-svg {
+/* 与桌面图标 100% 同源的高精度水豚透明剪影（按深浅主题零闪烁切换） */
+.capy-mark {
   display: block;
+  object-fit: contain;
+  user-select: none;
+  pointer-events: none;
 }
 
-.brand-capy-svg .capy-body {
-  fill: var(--capy-ink);
-  transition: fill 200ms ease;
-}
-
-.brand-capy-svg .capy-cut {
-  stroke: var(--capy-cut);
-  transition: stroke 200ms ease;
-}
-
-.brand-capy-svg .capy-leaf {
-  fill: var(--capy-leaf);
-  transition: fill 200ms ease;
+[data-theme="dark"] .capy-mark-light,
+[data-theme="light"] .capy-mark-dark {
+  display: none;
 }
 
 .pill-tab {
@@ -850,16 +889,16 @@ body {
   pointer-events: none;
 }
 
-.hero-capy-emblem .brand-capy-svg {
+.hero-capy-emblem .capy-mark {
   position: relative;
   z-index: 1;
-  width: 80px;
-  height: 80px;
-  filter: drop-shadow(0 8px 22px rgba(0, 0, 0, 0.24));
+  width: 84px;
+  height: 84px;
+  filter: drop-shadow(0 8px 22px rgba(0, 0, 0, 0.28));
 }
 
-[data-theme="light"] .hero-capy-emblem .brand-capy-svg {
-  filter: drop-shadow(0 6px 16px rgba(15, 23, 42, 0.1));
+[data-theme="light"] .hero-capy-emblem .capy-mark {
+  filter: drop-shadow(0 6px 14px rgba(34, 24, 17, 0.1));
 }
 
 /* 智能清理 & 项目清理双卡配置舞台 */
@@ -879,6 +918,7 @@ body {
   border-radius: var(--radius-md);
   background: var(--surface-card);
   border: 1px solid var(--border-hairline);
+  box-shadow: var(--surface-card-sheen);
   text-align: left;
   cursor: pointer;
   color: inherit;
@@ -998,6 +1038,7 @@ body {
   border-radius: var(--radius-md);
   background: var(--surface-card);
   border: 1px solid var(--border-hairline);
+  box-shadow: var(--surface-card-sheen);
   text-align: left;
   cursor: pointer;
   color: inherit;
@@ -2135,7 +2176,6 @@ body {
 .residual-table {
   border-radius: 10px;
   background: var(--surface-card);
-  border: 1px solid var(--border-hairline);
   overflow: hidden;
   flex-shrink: 0;
 }
@@ -2363,11 +2403,16 @@ body {
   background: radial-gradient(circle, var(--warn-soft) 0%, transparent 70%);
 }
 
-.bento-capy-badge .brand-capy-svg {
+.bento-capy-badge .capy-mark {
   position: relative;
   z-index: 1;
-  width: 54px;
-  height: 54px;
+  width: 58px;
+  height: 58px;
+  filter: drop-shadow(0 4px 14px rgba(0, 0, 0, 0.24));
+}
+
+[data-theme="light"] .bento-capy-badge .capy-mark {
+  filter: drop-shadow(0 3px 8px rgba(34, 24, 17, 0.1));
 }
 
 .bento-chip {
@@ -2518,7 +2563,7 @@ body {
 }
 
 .meter-bar-lg-fill.amber {
-  background: linear-gradient(90deg, #b88a3d, #e9b949);
+  background: linear-gradient(90deg, var(--amber-bar-start), var(--amber-bar-end));
 }
 
 .meter-bar-lg-fill.warn {

@@ -17,7 +17,10 @@ const INDEX_HTML: &[u8] = include_bytes!("../ui/index.html");
 const STYLES_CSS: &[u8] = include_bytes!("../ui/styles.css");
 const APP_JS: &[u8] = include_bytes!("../ui/app.js");
 const UI_LOGO_PNG: &[u8] = include_bytes!("../ui/logo.png");
-const WINDOW_ICON_PNG: &[u8] = include_bytes!("../../../assets/logo/mintdisk-icon-64.png");
+const CAPYBARA_DARK_PNG: &[u8] = include_bytes!("../ui/capybara-dark.png");
+const CAPYBARA_LIGHT_PNG: &[u8] = include_bytes!("../ui/capybara-light.png");
+#[cfg(target_os = "macos")]
+const MAC_DOCK_ICON_PNG: &[u8] = include_bytes!("../../../assets/logo/mintdisk-icon-1024.png");
 
 enum UserEvent {
     IpcRaw(String),
@@ -36,21 +39,30 @@ pub fn run_gui(paths: AppPaths, logger: AppLogger, config: AppConfig) -> ExitCod
         ThemeMode::System => None,
     };
     let initial_bg: (u8, u8, u8, u8) = match config.theme {
-        ThemeMode::Light => (242, 244, 247, 255),
-        ThemeMode::Dark | ThemeMode::System => (16, 20, 26, 255),
+        ThemeMode::Light => (244, 242, 238, 255),
+        ThemeMode::Dark | ThemeMode::System => (40, 27, 18, 255),
     };
 
     let state = BridgeState::new(paths, logger.clone(), config);
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
+    #[cfg(target_os = "macos")]
+    mintdisk_platform_mac::set_macos_dock_icon(MAC_DOCK_ICON_PNG);
+
     let window_icon = load_embedded_window_icon();
     let window_builder = WindowBuilder::new()
         .with_title("MintDisk")
-        .with_window_icon(window_icon)
+        .with_window_icon(window_icon.clone())
         .with_theme(initial_theme)
         .with_inner_size(LogicalSize::new(1180.0, 760.0))
         .with_min_inner_size(LogicalSize::new(940.0, 620.0));
+
+    #[cfg(target_os = "windows")]
+    let window_builder = {
+        use tao::platform::windows::WindowBuilderExtWindows;
+        window_builder.with_taskbar_icon(window_icon)
+    };
 
     #[cfg(target_os = "macos")]
     let window_builder = {
@@ -224,6 +236,8 @@ fn serve_embedded_asset(
             StatusCode::OK,
         ),
         "/logo.png" => (UI_LOGO_PNG, "image/png", StatusCode::OK),
+        "/capybara-dark.png" => (CAPYBARA_DARK_PNG, "image/png", StatusCode::OK),
+        "/capybara-light.png" => (CAPYBARA_LIGHT_PNG, "image/png", StatusCode::OK),
         _ => (b"Not Found", "text/plain; charset=utf-8", StatusCode::NOT_FOUND),
     };
 
@@ -235,7 +249,7 @@ fn serve_embedded_asset(
 }
 
 fn load_embedded_window_icon() -> Option<Icon> {
-    let mut decoder = png::Decoder::new(Cursor::new(WINDOW_ICON_PNG));
+    let mut decoder = png::Decoder::new(Cursor::new(UI_LOGO_PNG));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
     let mut reader = decoder.read_info().ok()?;
     let buf_size = reader.output_buffer_size()?;
