@@ -7,8 +7,8 @@ use objc2::{AnyThread, MainThreadMarker};
 use objc2::rc::autoreleasepool;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
-    NSApplication, NSBitmapImageFileType, NSBitmapImageRep, NSCalibratedRGBColorSpace,
-    NSCompositingOperation, NSGraphicsContext, NSImage, NSWorkspace,
+    NSApplication, NSApplicationActivationPolicy, NSBitmapImageFileType, NSBitmapImageRep,
+    NSCalibratedRGBColorSpace, NSCompositingOperation, NSGraphicsContext, NSImage, NSWorkspace,
 };
 use objc2_foundation::{
     NSData, NSDictionary, NSFileManager, NSPoint, NSPropertyListMutabilityOptions,
@@ -881,6 +881,30 @@ pub fn set_macos_dock_icon(png_bytes: &[u8]) {
             app.setApplicationIconImage(Some(&img));
         }
     });
+}
+
+/// 切换 macOS 应用激活策略：`accessory = true` 时隐藏程序坞图标仅保留菜单栏托盘；`false` 时恢复常规桌面应用并置前。
+pub fn set_macos_activation_policy(accessory: bool) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let policy = if accessory {
+        NSApplicationActivationPolicy::Accessory
+    } else {
+        NSApplicationActivationPolicy::Regular
+    };
+    app.setActivationPolicy(policy);
+}
+
+/// 将处于菜单栏模式或后台的 macOS 应用激活到最前，使悬浮卡或主窗口立即获得键盘与失焦焦点。
+#[allow(deprecated)]
+pub fn activate_macos_app() {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    app.activateIgnoringOtherApps(true);
 }
 
 #[cfg(test)]

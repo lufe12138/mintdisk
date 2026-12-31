@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MintDisk 系统状态</title>
+    <script>
+      (function () {
+        var params = new URLSearchParams(window.location.search);
+        var t = params.get("theme");
+        if (t === "light" || t === "dark") {
+          document.documentElement.setAttribute("data-theme", t);
+        }
+      })();
+    </script>
+    <link rel="stylesheet" href="./popover.css" />
+  </head>
+  <body>
+    <main class="pop-shell" id="pop-shell">
+      <header class="pop-head">
+        <div class="pop-brand">
+          <img class="pop-logo" id="pop-logo" src="./capybara-dark.png" alt="MintDisk" />
+          <div class="pop-brand-copy">
+            <div class="pop-brand-row">
+              <span class="pop-title">MintDisk</span>
+              <span class="live-dot" title="悬浮卡开启期间按需采样，收起立即停采"></span>
+            </div>
+            <span class="pop-hw" id="pop-hw">正在读取硬件状态…</span>
+          </div>
+        </div>
+        <div class="pop-head-actions">
+          <button
+            class="icon-btn"
+            id="btn-open-status"
+            type="button"
+            title="在主窗口查看完整状态看板"
+            aria-label="展开完整系统状态"
+          >
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9.5 2.5H13.5V6.5" />
+              <path d="M13.5 2.5L8.2 7.8" />
+              <path d="M6.5 13.5H2.5V9.5" />
+              <path d="M2.5 13.5L7.8 8.2" />
+            </svg>
+          </button>
+          <button
+            class="icon-btn icon-btn-danger"
+            id="btn-quit-app"
+            type="button"
+            title="彻底退出 MintDisk（释放全部内存）"
+            aria-label="彻底退出 MintDisk"
+          >
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round">
+              <path d="M8 2.2V7.6" />
+              <path d="M4.6 4.1A5.2 5.2 0 1 0 11.4 4.1" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <section class="health-strip" aria-label="系统健康评分">
+        <div class="health-ring-wrap">
+          <svg class="health-ring" viewBox="0 0 36 36">
+            <circle class="health-ring-track" cx="18" cy="18" r="14.5"></circle>
+            <circle class="health-ring-arc" id="health-ring-arc" cx="18" cy="18" r="14.5" stroke-dasharray="91.11" stroke-dashoffset="91.11"></circle>
+          </svg>
+          <span class="health-score num" id="health-score">--</span>
+        </div>
+        <div class="health-copy">
+          <div class="health-title-row">
+            <span class="health-label" id="health-label">采样中…</span>
+            <span class="health-uptime num" id="health-uptime"></span>
+          </div>
+          <p class="health-note" id="health-note">点击弹窗外部或按 Esc 立即收起并停止采样</p>
+        </div>
+      </section>
+
+      <section class="metric-grid" aria-label="CPU 与内存实时监控">
+        <article class="metric-tile">
+          <div class="tile-top">
+            <span class="tile-label">CPU 占用</span>
+            <span class="tile-big num" id="cpu-percent">--%</span>
+          </div>
+          <div class="spark-wrap">
+            <svg class="spark-svg" id="cpu-spark" viewBox="0 0 144 30" preserveAspectRatio="none">
+              <defs>
+                <linearGradient id="cpuAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="var(--mint)" stop-opacity="0.34" />
+                  <stop offset="100%" stop-color="var(--mint)" stop-opacity="0.02" />
+                </linearGradient>
+              </defs>
+              <path class="spark-area" id="cpu-spark-area" d="" fill="url(#cpuAreaGrad)"></path>
+              <path class="spark-line" id="cpu-spark-line" d="" fill="none"></path>
+            </svg>
+          </div>
+          <div class="tile-meta num" id="cpu-meta">用户 --% · 系统 --%</div>
+        </article>
+
+        <article class="metric-tile">
+          <div class="tile-top">
+            <span class="tile-label">内存占用</span>
+            <span class="tile-big num" id="mem-percent">--%</span>
+          </div>
+          <div class="bar-track">
+            <div class="bar-fill" id="mem-bar-fill" style="width: 0%"></div>
+          </div>
+          <div class="tile-meta num" id="mem-meta">-- / --</div>
+          <div class="tile-sub num" id="mem-swap">交换空间 0 B</div>
+        </article>
+      </section>
+
+      <section class="secondary-grid" aria-label="系统磁盘与实时网速">
+        <article class="metric-tile compact-tile">
+          <div class="tile-top">
+            <span class="tile-label" id="disk-name">系统磁盘</span>
+            <span class="tile-pill num" id="disk-pct">--%</span>
+          </div>
+          <div class="disk-avail num" id="disk-avail">可用 --</div>
+          <div class="bar-track bar-track-sm">
+            <div class="bar-fill" id="disk-bar-fill" style="width: 0%"></div>
+          </div>
+        </article>
+
+        <article class="metric-tile compact-tile">
+          <div class="tile-top">
+            <span class="tile-label">实时网络</span>
+            <span class="tile-pill mono" id="net-iface">--</span>
+          </div>
+          <div class="net-lines num">
+            <div class="net-row">
+              <span class="net-arrow down">↓</span>
+              <span class="net-val" id="net-rx">0 B/s</span>
+            </div>
+            <div class="net-row">
+              <span class="net-arrow up">↑</span>
+              <span class="net-val" id="net-tx">0 B/s</span>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <section class="proc-section" aria-label="活跃进程排行">
+        <div class="proc-head">
+          <span class="proc-title">活跃进程排行</span>
+          <span class="proc-hint num" id="proc-hint">收起即停采 · 0% CPU</span>
+        </div>
+        <ul class="proc-list" id="proc-list">
+          <li class="proc-empty">正在采样高占用进程…</li>
+        </ul>
+      </section>
+
+      <footer class="pop-foot">
+        <div class="foot-shortcuts">
+          <button class="foot-chip" id="btn-go-analyze" type="button">磁盘分析</button>
+          <button class="foot-chip" id="btn-go-clean" type="button">智能清理</button>
+        </div>
+        <button class="foot-primary" id="btn-open-main" type="button">打开主窗口</button>
+      </footer>
+    </main>
+
+    <script src="./popover.js"></script>
+  </body>
+</html>

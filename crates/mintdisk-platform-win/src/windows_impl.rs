@@ -16,7 +16,9 @@ use windows::Win32::Foundation::{
     ERROR_SUCCESS, FILETIME, HANDLE, HWND, RPC_E_CHANGED_MODE, S_FALSE, S_OK,
 };
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
+    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
@@ -460,6 +462,49 @@ pub fn apply_window_titlebar_style(
             )
         };
     }
+}
+
+/// 为 Windows 11 无边框托盘悬浮卡应用原生圆角、阴影与细边框。
+pub fn apply_popover_window_style(hwnd_raw: isize, dark_mode: bool) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    let dark_val: i32 = i32::from(dark_mode);
+    // SAFETY: hwnd 为当前进程有效窗口句柄，各属性指针与字节长度严格匹配 Win32 DWM 文档。
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark_val as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        )
+    };
+
+    let corner: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+            std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+        )
+    };
+
+    let (r, g, b): (u8, u8, u8) = if dark_mode {
+        (0x4a, 0x3b, 0x30)
+    } else {
+        (0xd8, 0xd1, 0xc7)
+    };
+    let border_colorref: u32 = (u32::from(b) << 16) | (u32::from(g) << 8) | u32::from(r);
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&border_colorref as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        )
+    };
 }
 
 const DRIVE_FIXED: u32 = 3;

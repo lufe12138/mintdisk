@@ -2457,6 +2457,10 @@
           if (autoUpdateEl) {
             autoUpdateEl.checked = state.config.check_updates_on_launch !== false;
           }
+          const trayToggleEl = document.getElementById("setting-minimize-to-tray");
+          if (trayToggleEl) {
+            trayToggleEl.checked = state.config.minimize_to_tray !== false;
+          }
           state.initialized = true;
         }
 
@@ -2575,6 +2579,12 @@
         applyTheme(state.config.theme);
         renderWhitelistPanel();
         renderDiagnosticsPanel();
+        break;
+      }
+      case "switch_tab": {
+        if (evt.tab && typeof switchTab === "function") {
+          switchTab(evt.tab);
+        }
         break;
       }
       case "diagnostics_data": {
@@ -2813,6 +2823,8 @@
       );
       const autoUpdateEl = document.getElementById("setting-auto-update");
       const checkUpdatesOnLaunch = autoUpdateEl ? Boolean(autoUpdateEl.checked) : true;
+      const trayToggleEl = document.getElementById("setting-minimize-to-tray");
+      const minimizeToTray = trayToggleEl ? Boolean(trayToggleEl.checked) : true;
       state.purgeOpts.activeDays = activeDays;
       state.cleanOpts.installerDays = instDays;
       applyTheme(theme);
@@ -2822,6 +2834,7 @@
         active_project_days: activeDays,
         old_installer_days: instDays,
         check_updates_on_launch: checkUpdatesOnLaunch,
+        minimize_to_tray: minimizeToTray,
       });
     });
 

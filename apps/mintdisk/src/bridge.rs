@@ -64,6 +64,13 @@ pub enum FrontendCommand {
     },
     StartMonitor,
     StopMonitor,
+    InitPopover,
+    OpenMainWindow {
+        #[serde(default)]
+        tab: Option<String>,
+    },
+    ClosePopover,
+    QuitApp,
     CancelScan,
     ExecuteDelete {
         scope: String,
@@ -84,6 +91,8 @@ pub enum FrontendCommand {
         old_installer_days: u32,
         #[serde(default = "default_auto_update")]
         check_updates_on_launch: bool,
+        #[serde(default = "default_minimize_to_tray")]
+        minimize_to_tray: bool,
     },
     CheckUpdates {
         manual: bool,
@@ -166,6 +175,16 @@ pub enum BackendEvent {
     },
     MonitorSnapshot {
         snapshot: SystemStatusSnapshot,
+    },
+    PopoverInit {
+        version: String,
+        os: String,
+        arch: String,
+        theme: ThemeMode,
+        minimize_to_tray: bool,
+    },
+    SwitchTab {
+        tab: String,
     },
     ScanCancelled,
     DeleteComplete {
@@ -305,6 +324,7 @@ pub struct BridgeState {
     pub config: Arc<Mutex<AppConfig>>,
     pub active_cancel: Arc<Mutex<Option<ScanCancelToken>>>,
     pub monitor_cancel: Arc<Mutex<Option<ScanCancelToken>>>,
+    pub popover_monitor_cancel: Arc<Mutex<Option<ScanCancelToken>>>,
     pub update_cancel: Arc<Mutex<Option<ScanCancelToken>>>,
     pub last_analysis: Arc<Mutex<Option<AnalysisReport>>>,
     pub last_apps: Arc<Mutex<Vec<AppEntry>>>,
@@ -324,6 +344,7 @@ impl BridgeState {
             config: Arc::new(Mutex::new(config)),
             active_cancel: Arc::new(Mutex::new(None)),
             monitor_cancel: Arc::new(Mutex::new(None)),
+            popover_monitor_cancel: Arc::new(Mutex::new(None)),
             update_cancel: Arc::new(Mutex::new(None)),
             last_analysis: Arc::new(Mutex::new(None)),
             last_apps: Arc::new(Mutex::new(Vec::new())),
@@ -366,7 +387,7 @@ impl BridgeState {
         extracted
     }
 
-    /// 取消当前正在运行的扫描、批量任务、按需监控及更新下载线程（关窗时确保 0 后台线程）。
+    /// 取消主窗口内正在运行的扫描、批量任务、主窗监控及更新下载（主窗收起到托盘时调用）。
     pub fn cancel_active(&self) {
         if let Some(token) = self.active_cancel.lock().unwrap().take() {
             token.cancel();
@@ -377,11 +398,76 @@ impl BridgeState {
         self.stop_monitor();
     }
 
-    /// 停止按需系统状态采样线程（切离「系统状态」页或关闭窗口时调用）。
+    /// 彻底取消所有后台任务与全部监控线程（包括托盘悬浮卡采样），确保退出时 0 残留线程。
+    pub fn cancel_all(&self) {
+        self.cancel_active();
+        self.stop_popover_monitor();
+    }
+
+    /// 停止主窗口「系统状态」采样线程（切离监控页或关闭主窗口时调用）。
     pub fn stop_monitor(&self) {
         if let Some(token) = self.monitor_cancel.lock().unwrap().take() {
             token.cancel();
         }
+    }
+
+    /// 启动托盘状态悬浮卡按需采样线程（仅悬浮卡可见时采样，收起立刻停止）。
+    pub fn start_popover_monitor<F>(&self, emit: F)
+    where
+        F: Fn(BackendEvent) + Send + Sync + 'static,
+    {
+        self.spawn_monitor_loop(&self.popover_monitor_cancel, emit);
+    }
+
+    /// 停止托盘状态悬浮卡采样线程（悬浮卡关闭或失焦时立刻调用，确保闲置 0% CPU）。
+    pub fn stop_popover_monitor(&self) {
+        if let Some(token) = self.popover_monitor_cancel.lock().unwrap().take() {
+            token.cancel();
+        }
+    }
+
+    fn spawn_monitor_loop<F>(&self, slot: &Arc<Mutex<Option<ScanCancelToken>>>, emit: F)
+    where
+        F: Fn(BackendEvent) + Send + Sync + 'static,
+    {
+        let token = {
+            let mut guard = slot.lock().unwrap();
+            if let Some(prev) = guard.take() {
+                prev.cancel();
+            }
+            let next = ScanCancelToken::new();
+            *guard = Some(next.clone());
+            next
+        };
+        let state = self.clone();
+        std::thread::spawn(move || {
+            let mut sampler = MonitorSampler::new();
+            // 首次立即返回硬件、内存、磁盘与进程快照，350ms 后补一次差值刷新实时 CPU/网速，随后每 1.5s 增量采样
+            let mut first = sampler.sample();
+            if token.is_cancelled() {
+                return;
+            }
+            attach_process_icons(&state, &mut first);
+            emit(BackendEvent::MonitorSnapshot { snapshot: first });
+
+            if !sleep_cancellable(&token, std::time::Duration::from_millis(350)) {
+                return;
+            }
+            loop {
+                if token.is_cancelled() {
+                    break;
+                }
+                let mut snap = sampler.sample();
+                if token.is_cancelled() {
+                    break;
+                }
+                attach_process_icons(&state, &mut snap);
+                emit(BackendEvent::MonitorSnapshot { snapshot: snap });
+                if !sleep_cancellable(&token, std::time::Duration::from_millis(1500)) {
+                    break;
+                }
+            }
+        });
     }
 
     /// 启动新一轮任务并注册新的取消令牌，同时先取消上一轮残留任务。
@@ -664,38 +750,7 @@ impl BridgeState {
                 }
             }
             FrontendCommand::StartMonitor => {
-                self.stop_monitor();
-                let token = ScanCancelToken::new();
-                *self.monitor_cancel.lock().unwrap() = Some(token.clone());
-                let state = self.clone();
-                std::thread::spawn(move || {
-                    let mut sampler = MonitorSampler::new();
-                    // 首次立即返回硬件、内存、磁盘与进程快照，350ms 后补一次差值刷新实时 CPU/网速，随后每 1.5s 增量采样
-                    let mut first = sampler.sample();
-                    if token.is_cancelled() {
-                        return;
-                    }
-                    attach_process_icons(&state, &mut first);
-                    emit(BackendEvent::MonitorSnapshot { snapshot: first });
-
-                    if !sleep_cancellable(&token, std::time::Duration::from_millis(350)) {
-                        return;
-                    }
-                    loop {
-                        if token.is_cancelled() {
-                            break;
-                        }
-                        let mut snap = sampler.sample();
-                        if token.is_cancelled() {
-                            break;
-                        }
-                        attach_process_icons(&state, &mut snap);
-                        emit(BackendEvent::MonitorSnapshot { snapshot: snap });
-                        if !sleep_cancellable(&token, std::time::Duration::from_millis(1500)) {
-                            break;
-                        }
-                    }
-                });
+                self.spawn_monitor_loop(&self.monitor_cancel, emit);
             }
             FrontendCommand::StopMonitor => {
                 self.stop_monitor();
@@ -815,12 +870,14 @@ impl BridgeState {
                 active_project_days,
                 old_installer_days,
                 check_updates_on_launch,
+                minimize_to_tray,
             } => {
                 let mut cfg = self.config.lock().unwrap();
                 cfg.theme = theme;
                 cfg.active_project_days = active_project_days;
                 cfg.old_installer_days = old_installer_days;
                 cfg.check_updates_on_launch = check_updates_on_launch;
+                cfg.minimize_to_tray = minimize_to_tray;
                 match cfg.save(&self.paths) {
                     Ok(()) => {
                         let snapshot = cfg.clone();
@@ -981,7 +1038,11 @@ impl BridgeState {
             FrontendCommand::PickFolder { .. }
             | FrontendCommand::ExportDiagnostics
             | FrontendCommand::StartWindowDrag
-            | FrontendCommand::SyncWindowTheme { .. } => {
+            | FrontendCommand::SyncWindowTheme { .. }
+            | FrontendCommand::InitPopover
+            | FrontendCommand::OpenMainWindow { .. }
+            | FrontendCommand::ClosePopover
+            | FrontendCommand::QuitApp => {
                 // 由主事件循环线程原生窗口直接处理
             }
         }
@@ -1021,6 +1082,10 @@ impl BridgeState {
 }
 
 fn default_auto_update() -> bool {
+    true
+}
+
+fn default_minimize_to_tray() -> bool {
     true
 }
 

@@ -127,6 +127,10 @@ fn default_check_updates_on_launch() -> bool {
     true
 }
 
+fn default_minimize_to_tray() -> bool {
+    true
+}
+
 /// 应用持久化配置。所有字段均带 `#[serde(default)]`，保证跨版本向后兼容。
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -145,6 +149,8 @@ pub struct AppConfig {
     pub check_updates_on_launch: bool,
     #[serde(default)]
     pub last_update_check_epoch: Option<i64>,
+    #[serde(default = "default_minimize_to_tray")]
+    pub minimize_to_tray: bool,
 }
 
 impl Default for AppConfig {
@@ -157,6 +163,7 @@ impl Default for AppConfig {
             whitelist: Whitelist::default(),
             check_updates_on_launch: default_check_updates_on_launch(),
             last_update_check_epoch: None,
+            minimize_to_tray: default_minimize_to_tray(),
         }
     }
 }
@@ -266,6 +273,7 @@ mod tests {
         assert_eq!(parsed.active_project_days, 14);
         assert_eq!(parsed.old_installer_days, 30);
         assert!(parsed.check_updates_on_launch);
+        assert!(parsed.minimize_to_tray);
         assert_eq!(parsed.schema_version, CURRENT_SCHEMA_VERSION);
     }
 
