@@ -8,7 +8,7 @@
 ;   5. 卸载时自动清理安装目录、快捷方式与用户 PATH 项；是否清除配置/审计日志默认保留并尊重 /PURGEDATA 或交互确认。
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.0"
+  #define MyAppVersion "0.2.1"
 #endif
 
 #ifndef MyBinaryPath
