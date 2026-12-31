@@ -1391,7 +1391,7 @@ dependencies = [
 
 [[package]]
 name = "mintdisk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dirs 6.0.0",
  "mintdisk-analyzer",
@@ -1415,7 +1415,7 @@ dependencies = [
 
 [[package]]
 name = "mintdisk-analyzer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "mintdisk-core",
  "mintdisk-platform-mac",
@@ -1428,7 +1428,7 @@ dependencies = [
 
 [[package]]
 name = "mintdisk-cleaner"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dirs 6.0.0",
  "mintdisk-core",
@@ -1442,7 +1442,7 @@ dependencies = [
 
 [[package]]
 name = "mintdisk-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -1454,7 +1454,7 @@ dependencies = [
 
 [[package]]
 name = "mintdisk-monitor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "mintdisk-core",
  "mintdisk-platform-mac",
@@ -1464,7 +1464,7 @@ dependencies = [
 
 [[package]]
 name = "mintdisk-platform-mac"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dirs 6.0.0",
  "libc",
@@ -1477,7 +1477,7 @@ dependencies = [
 
 [[package]]
 name = "mintdisk-platform-win"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "mintdisk-core",
  "png",
@@ -1487,7 +1487,7 @@ dependencies = [
 
 [[package]]
 name = "mintdisk-safety"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dirs 6.0.0",
  "mintdisk-core",
@@ -1497,7 +1497,7 @@ dependencies = [
 
 [[package]]
 name = "mintdisk-uninstaller"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dirs 6.0.0",
  "mintdisk-core",
@@ -1510,7 +1510,7 @@ dependencies = [
 
 [[package]]
 name = "mintdisk-updater"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "mintdisk-core",
  "semver",
