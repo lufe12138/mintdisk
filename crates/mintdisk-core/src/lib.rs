@@ -5,7 +5,7 @@ pub mod model;
 pub mod redact;
 
 pub use cancel::ScanCancelToken;
-pub use config::{AppConfig, AppPaths, ConfigError, ThemeMode, Whitelist};
+pub use config::{AppConfig, AppPaths, ConfigError, ThemeMode, Whitelist, strip_verbatim_prefix};
 pub use logging::{
     AppLogger, LogLevel, OperationAuditEntry, OperationAuditLog, OperationStatus,
     build_diagnostic_report,

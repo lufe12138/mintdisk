@@ -50,6 +50,7 @@ enum UserEvent {
     Emit(WindowTarget, Box<BackendEvent>),
     TrayIcon(TrayIconEvent),
     TrayMenu(MenuEvent),
+    ExitApp,
 }
 
 struct MainWindowHost {
@@ -229,6 +230,15 @@ pub fn run_gui(paths: AppPaths, logger: AppLogger, config: AppConfig) -> ExitCod
                     _ => {}
                 }
             }
+            Event::UserEvent(UserEvent::ExitApp) => {
+                quit_completely(
+                    &state,
+                    &mut popover_host,
+                    &mut main_host,
+                    &mut tray_icon,
+                    control_flow,
+                );
+            }
             Event::UserEvent(UserEvent::Emit(target, backend_event)) => match target {
                 WindowTarget::Main => {
                     if let Some(host) = main_host.as_ref() {
@@ -286,6 +296,54 @@ pub fn run_gui(paths: AppPaths, logger: AppLogger, config: AppConfig) -> ExitCod
                             &mut tray_icon,
                             control_flow,
                         );
+                    }
+                    Ok(FrontendCommand::ApplyUpdate) => {
+                        let emit_proxy = proxy.clone();
+                        let exit_proxy = proxy.clone();
+                        state.spawn_apply_update(
+                            move |evt| {
+                                let _ = emit_proxy
+                                    .send_event(UserEvent::Emit(WindowTarget::Main, Box::new(evt)));
+                            },
+                            move |delay_ms| {
+                                schedule_app_exit(&exit_proxy, delay_ms);
+                            },
+                        );
+                    }
+                    Ok(FrontendCommand::SelfUninstall { remove_user_data }) => {
+                        let outcome = crate::self_uninstall::perform_self_uninstall(
+                            remove_user_data,
+                            &state.paths,
+                            &state,
+                        );
+                        match outcome {
+                            Ok(info) => {
+                                if let Some(host) = main_host.as_ref() {
+                                    push_event_to_webview(
+                                        &host.webview,
+                                        &BackendEvent::ActionNotice {
+                                            scope: "diagnostics".to_string(),
+                                            message: info.message,
+                                        },
+                                        &state.logger,
+                                    );
+                                }
+                                schedule_app_exit(&proxy, info.exit_delay_ms);
+                            }
+                            Err(err) => {
+                                state.logger.error("uninstall", &err);
+                                if let Some(host) = main_host.as_ref() {
+                                    push_event_to_webview(
+                                        &host.webview,
+                                        &BackendEvent::ActionError {
+                                            scope: "diagnostics".to_string(),
+                                            message: err,
+                                        },
+                                        &state.logger,
+                                    );
+                                }
+                            }
+                        }
                     }
                     Ok(FrontendCommand::PickFolder { target_field }) => {
                         if let Some(host) = main_host.as_ref()
@@ -747,6 +805,19 @@ fn find_monitor_for_tray(
         }
     }
     elwt.primary_monitor().or_else(|| window.current_monitor())
+}
+
+fn schedule_app_exit(proxy: &EventLoopProxy<UserEvent>, delay_ms: u64) {
+    let proxy_clone = proxy.clone();
+    let _ = std::thread::Builder::new()
+        .name("mintdisk-graceful-exit".to_string())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_millis(delay_ms));
+            let _ = proxy_clone.send_event(UserEvent::ExitApp);
+            // 若主事件循环切到后台延迟响应，350ms 后兜底退出，确保升级/卸载绝不残留文件锁
+            std::thread::sleep(Duration::from_millis(350));
+            std::process::exit(0);
+        });
 }
 
 fn quit_completely(

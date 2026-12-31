@@ -8,12 +8,16 @@
     initialized: false,
     os: "macos",
     arch: "",
-    version: "0.1.0",
+    version: "0.2.0",
     trashLabel: "废纸篓",
     homeDir: "",
     dataDir: "",
     logsDir: "",
     fdaSettingsUrl: null,
+    isInstalledMode: false,
+    uninstallMode: "portable",
+    selfUninstallConfirmOpen: false,
+    selfUninstalling: false,
     volumes: [],
     quickTargets: [],
     config: {
@@ -2018,9 +2022,12 @@
     if (meta) {
       if (state.initialized) {
         const osLabel = state.os === "macos" ? "macOS" : state.os === "windows" ? "Windows" : state.os;
-        meta.textContent = `MintDisk v${state.version} · ${osLabel}${state.arch ? ` (${state.arch})` : ""} · 关窗即 0 MB · 数据目录 ${shortenPath(state.dataDir)}`;
+        const trayNote = state.config.minimize_to_tray !== false
+          ? "托盘按需驻留（收起 0% CPU）"
+          : "关窗即彻底退出 (0 MB)";
+        meta.textContent = `MintDisk v${state.version} · ${osLabel}${state.arch ? ` (${state.arch})` : ""} · ${trayNote} · 数据目录 ${shortenPath(state.dataDir)}`;
       } else {
-        meta.textContent = `MintDisk v${state.version} · 关窗即彻底退出，零后台常驻`;
+        meta.textContent = `MintDisk v${state.version} · 按需托盘与零无感常驻`;
       }
     }
 
@@ -2029,6 +2036,51 @@
       fdaCard.classList.toggle("hidden", state.os !== "macos");
     }
     renderUpdateCard();
+    renderSelfUninstallCard();
+  }
+
+  function renderSelfUninstallCard() {
+    const descEl = document.getElementById("self-uninstall-desc");
+    const dataPathEl = document.getElementById("self-uninstall-data-path");
+    const openBtn = document.getElementById("btn-self-uninstall-open");
+    const confirmBar = document.getElementById("self-uninstall-confirm");
+    const confirmText = document.getElementById("self-uninstall-confirm-text");
+    const confirmBtn = document.getElementById("btn-self-uninstall-confirm");
+    if (!descEl || !openBtn || !confirmBar) return;
+
+    if (state.uninstallMode === "windows_installer") {
+      descEl.textContent =
+        "将自动结束托盘进程、静默执行官方卸载程序并清理快捷方式与 PATH 环境变量，无需手动点向导。";
+      if (confirmText) {
+        confirmText.textContent =
+          "确认立即卸载 MintDisk？将自动退出托盘并在后台静默完成卸载。";
+      }
+    } else if (state.uninstallMode === "macos_app_bundle") {
+      descEl.textContent =
+        "将自动停止监控与顶部菜单栏托盘，并把 MintDisk.app 安全移入废纸篓后退出。";
+      if (confirmText) {
+        confirmText.textContent =
+          "确认立即卸载 MintDisk？将把 MintDisk.app 移入废纸篓并自动关闭程序。";
+      }
+    } else {
+      descEl.textContent =
+        "当前为绿色便携模式：将停止托盘并打开程序所在文件夹，关闭后直接删除文件夹即可。";
+      if (confirmText) {
+        confirmText.textContent =
+          "确认立即清理并打开程序目录？窗口随后会自动关闭。";
+      }
+    }
+
+    if (dataPathEl && state.dataDir) {
+      dataPathEl.textContent = `默认不勾选以保留审计历史；勾选后将一并清理 ${shortenPath(state.dataDir)}。`;
+    }
+
+    openBtn.disabled = state.selfUninstalling;
+    if (confirmBtn) {
+      confirmBtn.disabled = state.selfUninstalling;
+      confirmBtn.textContent = state.selfUninstalling ? "正在卸载…" : "确认卸载";
+    }
+    confirmBar.classList.toggle("hidden", !state.selfUninstallConfirmOpen);
   }
 
   function renderUpdateCard() {
@@ -2048,9 +2100,18 @@
     const hasAvailable = Boolean(u.result && u.result.status === "available");
     if (navDot) navDot.classList.toggle("hidden", !hasAvailable);
 
+    const isWinSilent = state.os === "windows" && state.isInstalledMode;
+    const upgradeBtnLabel = isWinSilent
+      ? "一键静默升级"
+      : state.os === "macos"
+        ? "下载并打开镜像"
+        : "下载并安装";
+
     if (u.downloading) {
-      titleEl.textContent = `正在下载新版本 v${(u.result && u.result.latest_version) || ""}…`;
-      descEl.textContent = "流式下载并同步计算 SHA-256 摘要，校验通过后才允许打开安装。";
+      titleEl.textContent = `正在升级至新版本 v${(u.result && u.result.latest_version) || ""}…`;
+      descEl.textContent = isWinSilent
+        ? "正在流式下载并校验 SHA-256，校验通过后自动静默覆盖升级并重开 MintDisk。"
+        : "正在流式下载并同步计算 SHA-256 摘要，校验通过后自动拉起升级。";
       actionsEl.innerHTML = '<button class="btn btn-xs btn-subtle" type="button" disabled>下载校验中…</button>';
       if (progWrap) {
         progWrap.classList.remove("hidden");
@@ -2066,11 +2127,10 @@
       }
     } else if (u.downloaded) {
       const shaShort = String(u.downloaded.sha256 || "").slice(0, 12);
-      titleEl.textContent = `新版本安装包已就绪（SHA-256 校验通过）`;
-      descEl.textContent = `文件 ${baseName(u.downloaded.path)} · ${formatBytes(u.downloaded.size_bytes)} · 校验摘要 ${shaShort}…`;
+      titleEl.textContent = `SHA-256 校验通过，正在启动升级…`;
+      descEl.textContent = `已校验 ${baseName(u.downloaded.path)} · ${formatBytes(u.downloaded.size_bytes)} · 摘要 ${shaShort}…`;
       actionsEl.innerHTML = `
-        <button class="btn btn-xs btn-subtle" type="button" data-check-updates="1">重新检查</button>
-        <button class="btn btn-pill-primary btn-xs-pill" type="button" data-install-update="1">打开安装包升级</button>`;
+        <button class="btn btn-pill-primary btn-xs-pill" type="button" data-apply-update="1">重试启动升级</button>`;
       if (progWrap) progWrap.classList.add("hidden");
     } else if (u.checking) {
       titleEl.textContent = "正在通过 HTTPS 检查官方最新版本…";
@@ -2083,13 +2143,15 @@
       if (r.status === "available") {
         const assetSize = r.asset && r.asset.size_bytes ? ` · ${formatBytes(r.asset.size_bytes)}` : "";
         titleEl.textContent = `发现新版本 v${r.latest_version}`;
-        descEl.textContent = `当前 v${r.current_version} → 可升级至 v${r.latest_version}${assetSize}（下载后强制校验 SHA-256）`;
+        descEl.textContent = isWinSilent
+          ? `当前 v${r.current_version} → v${r.latest_version}${assetSize}（下载并校验 SHA-256 后自动静默覆盖并重开）`
+          : `当前 v${r.current_version} → v${r.latest_version}${assetSize}（下载并校验 SHA-256 后自动拉起并退出旧版）`;
         const notesBtn = r.release_url
           ? `<button class="btn btn-xs btn-subtle" type="button" data-open-release-url="${escapeHtml(r.release_url)}">发版说明</button>`
           : "";
         actionsEl.innerHTML = `
           ${notesBtn}
-          <button class="btn btn-pill-primary btn-xs-pill" type="button" data-download-update="1">下载并校验</button>`;
+          <button class="btn btn-pill-primary btn-xs-pill" type="button" data-apply-update="1">${upgradeBtnLabel}</button>`;
       } else if (r.status === "up_to_date") {
         titleEl.textContent = `当前已是最新版本（v${r.current_version}）`;
         descEl.textContent = r.latest_version
@@ -2425,6 +2487,8 @@
         state.volumes = evt.volumes || [];
         state.quickTargets = evt.quick_targets || [];
         state.config = evt.config || state.config;
+        state.isInstalledMode = Boolean(evt.is_installed_mode);
+        state.uninstallMode = evt.uninstall_mode || "portable";
 
         document.documentElement.setAttribute("data-os", state.os);
         const safetyText = document.getElementById("safety-pill-text");
@@ -2624,11 +2688,6 @@
       case "update_downloaded": {
         state.update.downloading = false;
         state.update.downloaded = evt.installer;
-        state.notices.diagnostics = {
-          tone: "info",
-          text: `安装包已通过 SHA-256 强校验，点击「打开安装包升级」即可完成安装。`,
-        };
-        renderBanners("diagnostics");
         renderUpdateCard();
         break;
       }
@@ -2651,7 +2710,9 @@
         if (evt.scope === "diagnostics") {
           state.update.checking = false;
           state.update.downloading = false;
+          state.selfUninstalling = false;
           renderUpdateCard();
+          renderSelfUninstallCard();
         }
         const targetScope = Object.prototype.hasOwnProperty.call(state.errors, evt.scope)
           ? evt.scope
@@ -2838,6 +2899,33 @@
       });
     });
 
+    const selfUninsOpen = document.getElementById("btn-self-uninstall-open");
+    const selfUninsCancel = document.getElementById("btn-self-uninstall-cancel");
+    const selfUninsConfirm = document.getElementById("btn-self-uninstall-confirm");
+    if (selfUninsOpen) {
+      selfUninsOpen.addEventListener("click", () => {
+        state.selfUninstallConfirmOpen = !state.selfUninstallConfirmOpen;
+        renderSelfUninstallCard();
+      });
+    }
+    if (selfUninsCancel) {
+      selfUninsCancel.addEventListener("click", () => {
+        state.selfUninstallConfirmOpen = false;
+        renderSelfUninstallCard();
+      });
+    }
+    if (selfUninsConfirm) {
+      selfUninsConfirm.addEventListener("click", () => {
+        const removeEl = document.getElementById("self-uninstall-remove-data");
+        const removeUserData = removeEl ? Boolean(removeEl.checked) : false;
+        state.errors.diagnostics = null;
+        state.selfUninstalling = true;
+        renderBanners("diagnostics");
+        renderSelfUninstallCard();
+        postCommand({ type: "self_uninstall", remove_user_data: removeUserData });
+      });
+    }
+
     // 底部确认条与二次确认弹窗
     document.getElementById("btn-clear-selection").addEventListener("click", () => {
       const scope = state.activeTab;
@@ -2998,17 +3086,15 @@
           postCommand({ type: "check_updates", manual: true });
           return;
         }
-        if (btn.dataset.downloadUpdate) {
+        if (btn.dataset.applyUpdate) {
           state.errors.diagnostics = null;
+          state.notices.diagnostics = null;
           state.update.downloading = true;
+          state.update.downloaded = null;
           state.update.progress = null;
           renderBanners("diagnostics");
           renderUpdateCard();
-          postCommand({ type: "download_update" });
-          return;
-        }
-        if (btn.dataset.installUpdate) {
-          postCommand({ type: "install_update" });
+          postCommand({ type: "apply_update" });
           return;
         }
         if (btn.dataset.openReleaseUrl) {

@@ -3,8 +3,8 @@ mod model;
 mod security;
 
 pub use client::{
-    build_secure_agent, check_for_updates, download_and_verify, evaluate_manifest,
-    launch_downloaded_installer,
+    build_secure_agent, check_for_updates, detect_is_installed_mode, download_and_verify,
+    evaluate_manifest, launch_downloaded_installer,
 };
 pub use model::{
     DEFAULT_MANIFEST_URL, DownloadProgress, DownloadedInstaller, MAX_INSTALLER_BYTES,
@@ -112,5 +112,21 @@ mod tests {
 
         let missing_target = evaluate_manifest("0.1.0", &manifest, "macos-aarch64").unwrap();
         assert_eq!(missing_target.status, UpdateStatus::UnsupportedTarget);
+    }
+
+    #[test]
+    fn detects_standard_installed_mode_accurately() {
+        let dir = tempdir().expect("tempdir");
+        let portable_exe = dir.path().join("mintdisk.exe");
+        fs::write(&portable_exe, b"").unwrap();
+        assert!(!client::detect_is_installed_mode_for_exe(&portable_exe));
+
+        let unins = dir.path().join("unins000.exe");
+        fs::write(&unins, b"").unwrap();
+        assert!(client::detect_is_installed_mode_for_exe(&portable_exe));
+
+        assert!(client::detect_is_installed_mode_for_exe(std::path::Path::new(
+            r"C:\Users\demo\AppData\Local\Programs\MintDisk\mintdisk.exe"
+        )));
     }
 }

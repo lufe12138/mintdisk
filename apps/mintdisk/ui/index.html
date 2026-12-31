@@ -143,7 +143,7 @@
         <div class="subview-header">
           <div class="subview-title-wrap">
             <h1 class="subview-title">设置与诊断日志</h1>
-            <p class="subview-sub" id="settings-env-meta">MintDisk v0.1.0 · 关窗即彻底退出，零后台常驻</p>
+            <p class="subview-sub" id="settings-env-meta">MintDisk v0.2.0 · 按需托盘与零无感常驻</p>
           </div>
           <div class="subview-actions">
             <button class="btn btn-subtle" id="btn-diag-open-dir" type="button">打开日志目录</button>
@@ -253,6 +253,40 @@
                 <span class="setting-desc">未授权时仍可正常使用用户目录分析；授权后可完整读取 ~/Library 等受保护目录，不漏扫也不报假 0 字节。</span>
               </div>
               <button class="btn btn-subtle" id="btn-open-fda" type="button">前往系统设置授权</button>
+            </div>
+          </section>
+
+          <section class="group-section" id="self-uninstall-section">
+            <div class="group-head">
+              <div class="group-head-left">
+                <h2 class="group-title">卸载 MintDisk</h2>
+              </div>
+              <span class="group-note">自动停止托盘进程并干净卸载，不留后台残留</span>
+            </div>
+            <div class="group-card settings-card-grid">
+              <div class="setting-row-item">
+                <div class="setting-copy">
+                  <span class="setting-name">移除 MintDisk 本体</span>
+                  <span class="setting-desc" id="self-uninstall-desc">自动停止托盘并完成干净卸载，窗口将随之关闭。</span>
+                </div>
+                <button class="btn btn-xs btn-danger-outline" id="btn-self-uninstall-open" type="button">卸载 MintDisk</button>
+              </div>
+
+              <label class="setting-row-item">
+                <div class="setting-copy">
+                  <span class="setting-name">同时删除本地配置、白名单与操作审计日志</span>
+                  <span class="setting-desc" id="self-uninstall-data-path">默认不勾选以保留历史审计记录；勾选后将一并清理 MintDisk 数据目录。</span>
+                </div>
+                <input id="self-uninstall-remove-data" class="mint-check" type="checkbox" />
+              </label>
+
+              <div class="self-uninstall-confirm hidden" id="self-uninstall-confirm">
+                <span class="self-uninstall-confirm-text" id="self-uninstall-confirm-text">确认立即卸载 MintDisk？操作将停止托盘进程并自动关闭当前窗口。</span>
+                <div class="update-actions">
+                  <button class="btn btn-xs btn-subtle" id="btn-self-uninstall-cancel" type="button">取消</button>
+                  <button class="btn btn-xs btn-danger-solid" id="btn-self-uninstall-confirm" type="button">确认卸载</button>
+                </div>
+              </div>
             </div>
           </section>
 

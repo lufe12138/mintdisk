@@ -31,3 +31,6 @@ mintdisk-platform-win = { path = "../../crates/mintdisk-platform-win" }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -2,6 +2,7 @@ mod bridge;
 mod cli;
 mod format;
 mod gui;
+mod self_uninstall;
 mod tray;
 
 use mintdisk_core::{AppConfig, AppLogger, AppPaths};

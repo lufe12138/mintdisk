@@ -17,7 +17,7 @@ use mintdisk_uninstaller::{
 };
 use mintdisk_updater::{
     DownloadProgress, DownloadedInstaller, UpdateCheckResult, UpdateStatus, check_for_updates,
-    download_and_verify, launch_downloaded_installer, should_auto_check,
+    detect_is_installed_mode, download_and_verify, launch_downloaded_installer, should_auto_check,
     validate_https_release_url,
 };
 use serde::{Deserialize, Serialize};
@@ -97,8 +97,11 @@ pub enum FrontendCommand {
     CheckUpdates {
         manual: bool,
     },
-    DownloadUpdate,
-    InstallUpdate,
+    ApplyUpdate,
+    SelfUninstall {
+        #[serde(default)]
+        remove_user_data: bool,
+    },
     OpenReleaseUrl {
         url: String,
     },
@@ -147,6 +150,8 @@ pub enum BackendEvent {
         data_dir: String,
         logs_dir: String,
         fda_settings_url: Option<String>,
+        is_installed_mode: bool,
+        uninstall_mode: String,
         volumes: Vec<DiskVolumeInfo>,
         quick_targets: Vec<QuickTarget>,
         config: AppConfig,
@@ -508,6 +513,8 @@ impl BridgeState {
             data_dir: self.paths.data_dir.display().to_string(),
             logs_dir: self.paths.logs_dir.display().to_string(),
             fda_settings_url,
+            is_installed_mode: detect_is_installed_mode(),
+            uninstall_mode: crate::self_uninstall::detect_uninstall_mode().to_string(),
             volumes,
             quick_targets,
             config: cfg,
@@ -901,97 +908,6 @@ impl BridgeState {
             FrontendCommand::CheckUpdates { manual } => {
                 self.spawn_update_check(manual, emit);
             }
-            FrontendCommand::DownloadUpdate => {
-                let asset_opt = self
-                    .last_update_check
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .filter(|r| r.status == UpdateStatus::Available)
-                    .and_then(|r| r.asset.clone());
-                let Some(asset) = asset_opt else {
-                    emit(BackendEvent::ActionError {
-                        scope: "diagnostics".to_string(),
-                        message: "当前没有可下载的新版本，请先点击「检查更新」".to_string(),
-                    });
-                    return;
-                };
-                let token = {
-                    let mut guard = self.update_cancel.lock().unwrap();
-                    if let Some(prev) = guard.take() {
-                        prev.cancel();
-                    }
-                    let next = ScanCancelToken::new();
-                    *guard = Some(next.clone());
-                    next
-                };
-                let state = self.clone();
-                let emit = Arc::new(emit);
-                let emit_prog = Arc::clone(&emit);
-                std::thread::spawn(move || {
-                    let updates_dir = state.paths.data_dir.join("updates");
-                    let progress_cb = move |progress: DownloadProgress| {
-                        emit_prog(BackendEvent::UpdateDownloadProgress { progress });
-                    };
-                    match download_and_verify(
-                        APP_VERSION,
-                        &asset,
-                        &updates_dir,
-                        Some(&token),
-                        Some(&progress_cb),
-                    ) {
-                        Ok(installer) => {
-                            state.logger.info(
-                                "updater",
-                                &format!(
-                                    "安装包下载并通过 SHA-256 校验: {} ({} B)",
-                                    installer.path.display(),
-                                    installer.size_bytes
-                                ),
-                            );
-                            *state.downloaded_installer.lock().unwrap() = Some(installer.clone());
-                            emit(BackendEvent::UpdateDownloaded { installer });
-                        }
-                        Err(err) => {
-                            state.logger.error("updater", &format!("下载更新失败: {err}"));
-                            emit(BackendEvent::ActionError {
-                                scope: "diagnostics".to_string(),
-                                message: format!("下载更新失败: {err}"),
-                            });
-                        }
-                    }
-                });
-            }
-            FrontendCommand::InstallUpdate => {
-                let installer = self.downloaded_installer.lock().unwrap().clone();
-                let Some(inst) = installer else {
-                    emit(BackendEvent::ActionError {
-                        scope: "diagnostics".to_string(),
-                        message: "尚未下载并通过校验的安装包，请先点击「下载并校验」".to_string(),
-                    });
-                    return;
-                };
-                let updates_dir = self.paths.data_dir.join("updates");
-                match launch_downloaded_installer(&inst.path, &updates_dir) {
-                    Ok(()) => {
-                        self.logger.info(
-                            "updater",
-                            &format!("已打开已校验安装包: {}", inst.path.display()),
-                        );
-                        emit(BackendEvent::ActionNotice {
-                            scope: "diagnostics".to_string(),
-                            message: "已打开更新安装包，请按系统安装向导完成升级（升级前可关闭 MintDisk 窗口）。".to_string(),
-                        });
-                    }
-                    Err(err) => {
-                        self.logger.error("updater", &format!("打开安装包失败: {err}"));
-                        emit(BackendEvent::ActionError {
-                            scope: "diagnostics".to_string(),
-                            message: err.to_string(),
-                        });
-                    }
-                }
-            }
             FrontendCommand::OpenReleaseUrl { url } => {
                 if let Err(err) = validate_https_release_url(&url) {
                     emit(BackendEvent::ActionError {
@@ -1042,10 +958,119 @@ impl BridgeState {
             | FrontendCommand::InitPopover
             | FrontendCommand::OpenMainWindow { .. }
             | FrontendCommand::ClosePopover
-            | FrontendCommand::QuitApp => {
+            | FrontendCommand::QuitApp
+            | FrontendCommand::ApplyUpdate
+            | FrontendCommand::SelfUninstall { .. } => {
                 // 由主事件循环线程原生窗口直接处理
             }
         }
+    }
+
+    /// 一键执行「流式下载 → SHA-256 强校验 → 停止当前任务 → 静默覆盖安装 / 打开镜像 → 自动退出旧进程」。
+    pub fn spawn_apply_update<F, E>(&self, emit: F, schedule_exit: E)
+    where
+        F: Fn(BackendEvent) + Send + Sync + 'static,
+        E: FnOnce(u64) + Send + 'static,
+    {
+        let asset_opt = self
+            .last_update_check
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|r| r.status == UpdateStatus::Available)
+            .and_then(|r| r.asset.clone());
+        let Some(asset) = asset_opt else {
+            emit(BackendEvent::ActionError {
+                scope: "diagnostics".to_string(),
+                message: "当前没有可升级的新版本，请先点击「检查更新」".to_string(),
+            });
+            return;
+        };
+
+        let token = {
+            let mut guard = self.update_cancel.lock().unwrap();
+            if let Some(prev) = guard.take() {
+                prev.cancel();
+            }
+            let next = ScanCancelToken::new();
+            *guard = Some(next.clone());
+            next
+        };
+        let state = self.clone();
+        let emit = Arc::new(emit);
+        let emit_prog = Arc::clone(&emit);
+
+        std::thread::spawn(move || {
+            let updates_dir = state.paths.data_dir.join("updates");
+            let progress_cb = move |progress: DownloadProgress| {
+                emit_prog(BackendEvent::UpdateDownloadProgress { progress });
+            };
+            let installer = match download_and_verify(
+                APP_VERSION,
+                &asset,
+                &updates_dir,
+                Some(&token),
+                Some(&progress_cb),
+            ) {
+                Ok(inst) => inst,
+                Err(err) => {
+                    state.logger.error("updater", &format!("下载更新失败: {err}"));
+                    emit(BackendEvent::ActionError {
+                        scope: "diagnostics".to_string(),
+                        message: format!("下载更新失败: {err}"),
+                    });
+                    return;
+                }
+            };
+
+            state.logger.info(
+                "updater",
+                &format!(
+                    "安装包下载并通过 SHA-256 校验: {} ({} B)",
+                    installer.path.display(),
+                    installer.size_bytes
+                ),
+            );
+            *state.downloaded_installer.lock().unwrap() = Some(installer.clone());
+            emit(BackendEvent::UpdateDownloaded {
+                installer: installer.clone(),
+            });
+
+            // 停止所有扫描与托盘监控，随后拉起安装程序并退出旧进程以释放文件锁
+            state.cancel_all();
+            let silent = cfg!(target_os = "windows") && detect_is_installed_mode();
+            if let Err(err) = launch_downloaded_installer(&installer.path, &updates_dir, silent) {
+                state.logger.error("updater", &format!("拉起安装包失败: {err}"));
+                emit(BackendEvent::ActionError {
+                    scope: "diagnostics".to_string(),
+                    message: err.to_string(),
+                });
+                return;
+            }
+
+            let (delay_ms, notice) = if cfg!(target_os = "macos") {
+                (
+                    260,
+                    "SHA-256 校验通过，已打开新版安装镜像，MintDisk 即将自动关闭（请将新版拖入「应用程序」覆盖完成升级）。",
+                )
+            } else if silent {
+                (
+                    220,
+                    "SHA-256 校验通过，正在后台静默升级并在完成后自动重新打开 MintDisk…",
+                )
+            } else {
+                (
+                    220,
+                    "SHA-256 校验通过，已启动新版安装程序，当前窗口即将自动关闭…",
+                )
+            };
+
+            emit(BackendEvent::ActionNotice {
+                scope: "diagnostics".to_string(),
+                message: notice.to_string(),
+            });
+            schedule_exit(delay_ms);
+        });
     }
 
     fn spawn_update_check<F>(&self, manual: bool, emit: F)

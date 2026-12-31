@@ -7,7 +7,7 @@ use crate::security::{
     encode_hex_lower, is_newer_version, sanitize_installer_filename, validate_https_release_url,
     validate_sha256_hex, verify_file_sha256,
 };
-use mintdisk_core::ScanCancelToken;
+use mintdisk_core::{ScanCancelToken, strip_verbatim_prefix};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -260,8 +260,53 @@ pub fn download_and_verify(
     })
 }
 
-/// 打开已校验通过的本地安装包（仅允许拉起位于 `updates_dir` 内的 `.dmg` 或 `.exe`）。
-pub fn launch_downloaded_installer(path: &Path, updates_dir: &Path) -> Result<(), UpdateError> {
+/// 检测当前程序是否以标准安装形态运行（Windows Inno Setup 安装版，或 macOS `.app` 应用包）。
+pub fn detect_is_installed_mode() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    detect_is_installed_mode_for_exe(&exe)
+}
+
+pub(crate) fn detect_is_installed_mode_for_exe(exe: &Path) -> bool {
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
+    #[cfg(target_os = "macos")]
+    {
+        if dir.file_name().and_then(|n| n.to_str()) == Some("MacOS")
+            && dir.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str())
+                == Some("Contents")
+            && dir
+                .parent()
+                .and_then(|p| p.parent())
+                .and_then(|p| p.extension())
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+        {
+            return true;
+        }
+    }
+    if dir.join("unins000.exe").is_file() {
+        return true;
+    }
+    let lowered = exe.to_string_lossy().to_ascii_lowercase();
+    lowered.contains(r"\programs\mintdisk\") || lowered.contains("/programs/mintdisk/")
+}
+
+/// 打开已校验通过的本地安装包（仅允许拉起位于 `updates_dir` 内的 `.dmg` / `.zip` / `.exe`）。
+///
+/// - **Windows**：
+///   - 先剥离 `fs::canonicalize` 产出的 `\\?\` 扩展路径前缀（修复 Win32 `ERROR_NOT_SUPPORTED / 不支持该请求`）；
+///   - `silent = true` 时传入 `/SP- /SILENT /CLOSEAPPLICATIONS /NORESTART` 执行无感覆盖升级并在完成后自动重开主界面；
+///   - `silent = false` 时传入 `/SP- /CLOSEAPPLICATIONS` 打开安装向导；
+///   - 若遇权限提升需求（如旧版装在 `Program Files`），自动回退到原生 `ShellExecuteW` 拉起 UAC。
+/// - **macOS**：通过 `/usr/bin/open` 挂载并打开已校验的 `.dmg` 镜像。
+pub fn launch_downloaded_installer(
+    path: &Path,
+    updates_dir: &Path,
+    silent: bool,
+) -> Result<(), UpdateError> {
     if !path.is_file() {
         return Err(UpdateError::LaunchFailed("安装包文件不存在或已被移除".to_string()));
     }
@@ -273,7 +318,10 @@ pub fn launch_downloaded_installer(path: &Path, updates_dir: &Path) -> Result<()
         ));
     }
 
-    let ext = canon_file
+    // 关键修复：Windows 下 canonicalize 返回 `\\?\C:\...`，直接传给 CreateProcessW 会报「不支持该请求 (os error 50)」
+    let exec_path = strip_verbatim_prefix(&canon_file);
+
+    let ext = exec_path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
@@ -281,13 +329,14 @@ pub fn launch_downloaded_installer(path: &Path, updates_dir: &Path) -> Result<()
 
     #[cfg(target_os = "macos")]
     {
+        let _ = silent;
         if ext != "dmg" && ext != "zip" {
             return Err(UpdateError::LaunchFailed(format!(
                 "macOS 仅支持打开 .dmg 或 .zip 安装包，收到: .{ext}"
             )));
         }
-        Command::new("open")
-            .arg(&canon_file)
+        Command::new("/usr/bin/open")
+            .arg(&exec_path)
             .spawn()
             .map_err(|e| UpdateError::LaunchFailed(e.to_string()))?;
         Ok(())
@@ -300,17 +349,67 @@ pub fn launch_downloaded_installer(path: &Path, updates_dir: &Path) -> Result<()
                 "Windows 仅支持启动官方 .exe 安装程序，收到: .{ext}"
             )));
         }
-        Command::new(&canon_file)
-            .spawn()
-            .map_err(|e| UpdateError::LaunchFailed(e.to_string()))?;
-        Ok(())
+        let args: &[&str] = if silent {
+            &["/SP-", "/SILENT", "/CLOSEAPPLICATIONS", "/NORESTART"]
+        } else {
+            &["/SP-", "/CLOSEAPPLICATIONS"]
+        };
+
+        match Command::new(&exec_path).args(args).spawn() {
+            Ok(_) => Ok(()),
+            Err(primary_err) => {
+                // 回退到 Win32 ShellExecuteW（自动兼容 UAC 提权或外壳关联策略）
+                shell_execute_windows_installer(&exec_path, &args.join(" ")).map_err(|shell_err| {
+                    UpdateError::LaunchFailed(format!("{primary_err}；ShellExecuteW 回退亦失败: {shell_err}"))
+                })
+            }
+        }
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = ext;
+        let _ = (ext, silent, exec_path);
         Err(UpdateError::LaunchFailed(
             "当前平台暂不支持自动打开安装包，请手动前往更新目录安装".to_string(),
         ))
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn shell_execute_windows_installer(exe_path: &Path, params: &str) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows_core::PCWSTR;
+
+    fn to_wide_nul(s: &std::ffi::OsStr) -> Vec<u16> {
+        s.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    let wide_verb = to_wide_nul(std::ffi::OsStr::new("open"));
+    let wide_exe = to_wide_nul(exe_path.as_os_str());
+    let wide_params = if params.is_empty() {
+        None
+    } else {
+        Some(to_wide_nul(std::ffi::OsStr::new(params)))
+    };
+
+    // SAFETY: 所有宽字符串均以 NUL 结尾，在 ShellExecuteW 调用期间保持有效。
+    let hinst = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR::from_raw(wide_verb.as_ptr()),
+            PCWSTR::from_raw(wide_exe.as_ptr()),
+            wide_params
+                .as_ref()
+                .map_or(PCWSTR::null(), |v| PCWSTR::from_raw(v.as_ptr())),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (hinst.0 as isize) <= 32 {
+        Err(format!("返回码 {}", hinst.0 as isize))
+    } else {
+        Ok(())
     }
 }

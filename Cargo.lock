@@ -1408,6 +1408,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tao",
+ "tempfile",
  "tray-icon",
  "winresource",
  "wry",
@@ -1520,6 +1521,8 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.27",
  "ureq",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]

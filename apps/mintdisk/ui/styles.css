@@ -2980,6 +2980,45 @@ body {
   white-space: pre-wrap;
 }
 
+.self-uninstall-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 11px 16px;
+  background: var(--danger-soft);
+  border-top: 1px solid rgba(248, 113, 113, 0.22);
+  flex-wrap: wrap;
+}
+
+.self-uninstall-confirm-text {
+  font-size: 12.2px;
+  color: var(--text-primary);
+  line-height: 1.45;
+  flex: 1 1 260px;
+}
+
+.btn-danger-outline {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border: 1px solid rgba(248, 113, 113, 0.28);
+}
+
+.btn-danger-outline:hover:not(:disabled) {
+  background: rgba(248, 113, 113, 0.24);
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+.btn-danger-solid {
+  color: #ffffff;
+  background: #c81e1e;
+  border: 1px solid transparent;
+}
+
+.btn-danger-solid:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
 .log-card {
   padding: 12px 14px;
 }
